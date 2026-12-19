@@ -1,0 +1,9 @@
+{"timestamp": "2026-12-17T10:56:24.544197+00:00", "tool": "kb_stats", "arguments": {}, "outcome": "ok", "detail": {"elapsed": 0.07}}
+{"timestamp": "2026-12-17T10:57:44.577439+00:00", "tool": "kb_search", "arguments": {"query": "星河能源第三季度营业收入", "top_k": 2}, "outcome": "ok", "detail": {"count": 0, "elapsed": 80.009}}
+{"timestamp": "2026-12-17T10:57:57.924835+00:00", "tool": "kb_search", "arguments": {"query": "星河能源第三季度营业收入", "top_k": 2}, "outcome": "ok", "detail": {"count": 0, "elapsed": 0.203}}
+{"timestamp": "2026-12-17T10:57:57.962973+00:00", "tool": "web_search", "arguments": {"query": "AI financing", "category": "business_news"}, "outcome": "error", "detail": {"error": "SERPAPI_API_KEY 未配置，无法执行 Google/Baidu 搜索"}}
+{"timestamp": "2026-12-19T04:29:31.921343+00:00", "tool": "skill_list", "arguments": {}, "outcome": "ok", "detail": {"count": 4, "elapsed": 0.005}}
+{"timestamp": "2026-12-19T04:29:55.916542+00:00", "tool": "skill_list", "arguments": {}, "outcome": "ok", "detail": {"count": 4, "elapsed": 0.004}}
+{"timestamp": "2026-12-19T04:31:15.432686+00:00", "tool": "skill_list", "arguments": {}, "outcome": "ok", "detail": {"count": 4, "elapsed": 0.006}}
+{"timestamp": "2026-12-19T04:33:29.454362+00:00", "tool": "skill_list", "arguments": {}, "outcome": "ok", "detail": {"count": 4, "elapsed": 0.004}}
+{"timestamp": "2026-12-19T04:45:04.024766+00:00", "tool": "skill_list", "arguments": {}, "outcome": "ok", "detail": {"count": 4, "elapsed": 0.006}}

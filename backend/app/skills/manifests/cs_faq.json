@@ -1,0 +1,33 @@
+{
+  "skill_id": "cs_faq",
+  "name": "客服 FAQ 检索",
+  "version": "1.0.0",
+  "description": "从本地客服 FAQ 与产品文档知识库检索答案片段，保留来源和相关度。",
+  "entry": "app.skills.cs_faq:run",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string", "minLength": 1, "maxLength": 500},
+      "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5}
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string"},
+      "count": {"type": "integer", "minimum": 0},
+      "results": {"type": "array", "items": {"type": "object"}}
+    },
+    "required": ["query", "count", "results"],
+    "additionalProperties": false
+  },
+  "permissions": ["cs:faq:read"],
+  "data_scope": "public",
+  "timeout_seconds": 20,
+  "enabled": true,
+  "examples": [
+    {"arguments": {"query": "如何申请退货？", "top_k": 3}}
+  ]
+}

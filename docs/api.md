@@ -1,0 +1,450 @@
+# 接口约定（REST / SSE / MCP）
+
+> 版本：v1.5　日期：2026-12-19  
+> 设计调整：“客户服务”按指导老师说明改为商业信息、竞品/渠道分析与订阅推送；新增订阅接口均为未实现目标  
+> Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
+> 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
+
+> 实现状态（2026-12-19）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry 第一版，以及独立非流式的 `business_news` 商业资讯工作流；检索已加入阈值过滤和同文档/同链接去重，引用只展示回答正文实际引用的来源；每轮按问题类型和知识库强阈值（默认 0.66）判断是否重新检索：商品问题强制搜索，商品发现类走通用搜索，具体商品走平台适配，平台无结果或非商品问题未强命中时只调用百度、360 搜索引擎爬虫（百度优先、360 兜底），抓取公开网页、入库并回查；普通抓取失败时可按配置使用本机 Edge/Chrome 无头浏览器渲染，仍失败再回退搜索摘要；工具调用摘要写入消息 `tool_calls`。搜索失败会在 Prompt 中体现，不伪装成“没有相关资料”。原聊天接口尚未自动路由到 Registry/Workflow，`workflow_id`、`client_request_id` 暂不生效，其 `run_id` 仍为 `null`；独立工作流运行接口会返回真实 `run_id`。当前仍无额度/Redis 和完整 Agent 多步工具循环，其余接口为后续目标。
+
+## 1. 通用约定
+
+### 1.1 认证
+
+| 调用方 | 方式 | 说明 |
+|---|---|---|
+| Web / 管理后台 | `Authorization: Bearer <JWT>` | 登录后获取；用户只能访问自己的会话、消息、余额与账本 |
+| 外部 MCP Client | `X-API-Key: <key>` | 只存哈希；按 `scopes` 授权，按 Key 限流与审计 |
+| 内部服务调用 | 复用用户 JWT 或服务 API Key | 不在日志中输出密钥 |
+
+角色：
+
+- `USER`：登录、会话、对话、查询自己的余额与流水；
+- `ADMIN`：管理 Skill/工作流、模拟充值、查看调用日志。
+
+### 1.2 返回格式
+
+非流式接口统一使用：
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {},
+  "trace_id": "8f1c7e2a4b6d4f0e"
+}
+```
+
+错误示例：
+
+```json
+{
+  "code": 42902,
+  "message": "Token 余额不足",
+  "data": null,
+  "trace_id": "8f1c7e2a4b6d4f0e"
+}
+```
+
+- 分页参数统一为 `page`（从 1 开始）与 `page_size`（默认 20，最大 100）；
+- 分页返回 `{ "items": [], "total": 0, "page": 1, "page_size": 20 }`；
+- 时间使用 ISO 8601，例如 `2026-12-15T13:00:00+08:00`；
+- 每个请求生成 `trace_id`，写入响应、日志和调用记录。
+
+### 1.3 错误码
+
+| `code` | HTTP | 含义 |
+|---|---|---|
+| `0` | 200/201 | 成功 |
+| `40001` | 400 | 参数校验失败 |
+| `40101` | 401 | 未登录或 Token 无效 |
+| `40301` | 403 | 无权限（角色、数据范围、API Key scope） |
+| `40401` | 404 | 资源不存在 |
+| `40901` | 409 | 状态冲突或幂等键重复 |
+| `42901` | 429 | 触发限流 |
+| `42902` | 429 | Token 额度不足 |
+| `50000` | 500 | 服务内部错误 |
+| `50201` | 502 | 模型服务错误 |
+| `50401` | 504 | 工具或检索超时 |
+
+限流响应应带 `Retry-After` 头；流式请求在开始返回前出错时返回普通 JSON 错误，流开始后出错则发送 SSE `error` 事件。
+
+## 2. 接口清单
+
+### 2.1 系统
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/health` | 无 | 健康检查（根路径，不带 `/api/v1`） |
+
+### 2.2 认证
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `POST` | `/auth/register` | 无 | 注册账号 |
+| `POST` | `/auth/login` | 无 | 登录，返回 JWT |
+| `GET` | `/auth/me` | USER | 当前用户信息 |
+
+注册请求（JSON）：
+
+```json
+POST /api/v1/auth/register
+{
+  "username": "demo",
+  "password": "demo-password"
+}
+```
+
+注册成功返回 `201`，`data` 为 `{ "id": 1, "username": "demo", "role": "USER" }`；用户名重复返回 `409` + `code=40901`。
+
+登录请求示例：
+
+```json
+POST /api/v1/auth/login
+{
+  "username": "demo",
+  "password": "demo-password"
+}
+```
+
+登录成功后在后续请求中携带 `Authorization: Bearer <access_token>`；`/auth/me` 的 `data` 为当前用户信息。
+
+返回 `data`：
+
+```json
+{
+  "access_token": "eyJhbGciOi...",
+  "token_type": "bearer",
+  "expires_in": 7200,
+  "user": { "id": 1, "username": "demo", "role": "USER" }
+}
+```
+
+### 2.3 会话与消息
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/sessions` | USER | 当前用户的会话列表 |
+| `POST` | `/sessions` | USER | 新建会话 |
+| `GET` | `/sessions/{conversation_id}` | USER | 会话详情 |
+| `PATCH` | `/sessions/{conversation_id}` | USER | 重命名会话 |
+| `DELETE` | `/sessions/{conversation_id}` | USER | 删除/归档会话 |
+| `GET` | `/sessions/{conversation_id}/messages` | USER | 会话消息（分页） |
+
+新建会话请求：
+
+```json
+{
+  "title": "新能源行业资讯",
+  "scene": "BUSINESS_INFO"
+}
+```
+
+`scene` 当前代码取值：`BUSINESS_INFO`（商业资讯）、`CUSTOMER_SERVICE`（历史枚举）、`AUTO`（自动识别）。根据新设计，前端不再把 `CUSTOMER_SERVICE` 展示为“售后客服”，后续新增竞品、渠道场景时以独立 `workflow_id` 路由；保留该枚举只为兼容旧数据，具体迁移在实现阶段进行。
+
+- 会话列表默认只返回 `ACTIVE` 会话，支持 `page`、`page_size` 与 `include_archived=true`；
+- 列表与消息接口的 `data` 结构为 `{ "items": [...], "total": 0, "page": 1, "page_size": 20 }`；
+- `DELETE /sessions/{conversation_id}` 为软归档（`status=ARCHIVED`）；归档会话仍可读取详情和消息，但不能继续发起对话。
+
+### 2.4 对话（核心，SSE）
+
+`POST /chat/stream`
+
+请求头：
+
+- `Authorization: Bearer <JWT>`
+- `Content-Type: application/json`
+- 可选 `Idempotency-Key`：用于重试去重
+
+请求体：
+
+```json
+{
+  "conversation_id": null,
+  "scene": "BUSINESS_INFO",
+  "message": "最近一周新能源行业有哪些重要资讯？",
+  "workflow_id": null,
+  "client_request_id": "f0d2b1c4-9e8a-4c2b-9f7e-3a1b2c3d4e5f"
+}
+```
+
+- `conversation_id` 为空时自动新建会话，并在 `start` 事件中返回；
+- `workflow_id`、`client_request_id` 当前为保留字段，尚未接入自动工作流路由或服务端幂等；需要运行工作流时调用第 2.6 节的独立 `/workflows/{workflow_id}/run`；
+- `client_request_id` 的服务端与用户绑定去重属于后续目标，当前不能据此假设重试已去重。
+- 当前实现（2026-12-19 更新）：每轮先按查询意图分类并判断知识库置信度；非商品问题仅在知识库最高相似度达到强阈值（默认 0.66）时直接回答，否则继续检索；商品问题强制重新检索（具体商品/价格走平台适配，商品发现/选购走通用搜索）。通用搜索只使用无搜索 API Key 的百度/360 爬虫（`baidu,so360`，百度失败或无结果时继续 360），随后搜索公开网页，抓取、清洗、入库后限定新文档回查。搜索失败、360“访问异常页面”、被验证码拦截或结果无法抽取时记录工具状态，并通过 Prompt 告知模型“检索暂时失败”，不伪装成“没有相关资料”，也不伪造引用。工具调用摘要保存在消息的 `tool_calls` 字段。
+
+响应：`Content-Type: text/event-stream; charset=utf-8`
+
+事件顺序（正常生成时 `citation` 在 `token` 之后、`usage` 之前；`citation` 仅包含回答正文实际以 `[编号]` 引用到的来源）：
+
+```text
+event: start
+data: {"conversation_id": 12, "user_message_id": 101, "assistant_message_id": 102, "trace_id": "8f1c7e2a..."}
+
+event: token
+data: {"delta": "根据检索到的公开资讯，"}
+
+event: citation
+data: {"index": 1, "document_id": 88, "chunk_id": 3012, "title": "某新能源企业发布季度报告", "source": "公开财经网站", "source_url": "https://example.com/a/1", "publish_time": "2026-12-10T09:00:00+08:00"}
+
+event: usage
+data: {"prompt_tokens": 1260, "completion_tokens": 218, "total_tokens": 1478}
+
+event: done
+data: {"message_id": 102, "run_id": null, "finish_reason": "stop", "trace_id": "8f1c7e2a..."}
+```
+
+`citation.index` 与回答正文中的 `[编号]` 一一对应（过滤后编号可能不连续）；未被回答实际引用的检索片段不会出现在 `citation` 事件中。会话消息接口返回历史消息时也按同样规则过滤引用。
+
+当前 SSE 不发送 `tool_call` / `tool_result` 事件；知识库检索、查询分类、搜索、抓取与回查的调用摘要保存在消息 `tool_calls` 中，可在 `GET /sessions/{conversation_id}/messages` 查看。后续 Agent 多步工具循环实现时再扩展 SSE 工具事件。
+
+流中错误：
+
+```text
+event: error
+data: {"code": 50201, "message": "模型服务暂时不可用", "trace_id": "8f1c7e2a..."}
+```
+
+额度与计费规则：
+
+1. 进入 Agent 前按「输入预估 + 最大输出预估」在 Redis 预扣；
+2. 正常结束按模型返回的实际 usage 结算；
+3. 失败、断开或工具超时按实际已产生的 usage 结算，未使用部分回滚；
+4. 余额不足返回 HTTP 429 + `code=42902`，不创建消息；
+5. 并发与对账实验重点验证余额不为负、流水可对账、回滚正确。
+
+### 2.5 Skill 管理
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/skills` | USER（只读启用项） | 已注册 Skill |
+| `GET` | `/skills/{skill_id}` | USER | Skill 详情 |
+| `POST` | `/skills` | ADMIN | 注册新 Skill 版本并切换当前版本 |
+| `POST` | `/skills/{skill_id}/enable` | ADMIN | 启用 |
+| `POST` | `/skills/{skill_id}/disable` | ADMIN | 停用 |
+| `GET` | `/skills/{skill_id}/versions` | ADMIN | 版本列表 |
+| `POST` | `/skills/{skill_id}/versions/{version}/activate` | ADMIN | 切换或回滚版本 |
+| `POST` | `/skills/{skill_id}/invoke` | USER | 按当前版本调用，参数为 `{"arguments": {}}` |
+| `GET` | `/skills/{skill_id}/calls` | ADMIN | 查询版本、状态、耗时、trace_id 与结果审计 |
+
+注册请求示例：
+
+```json
+{
+  "skill_id": "competitor_search",
+  "name": "竞品公开信息检索",
+  "version": "1.0.0",
+  "description": "按竞品实体、时间范围和分析维度检索公开证据。",
+  "entry": "app.skills.competitor_search:run",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "competitors": { "type": "array", "items": { "type": "string" } },
+      "time_range": { "type": "string" },
+      "dimensions": { "type": "array", "items": { "type": "string" } },
+      "limit": { "type": "integer" }
+    },
+    "required": ["competitors"]
+  },
+  "output_schema": { "type": "object" },
+  "permissions": ["business:competitor:read"],
+  "data_scope": "public",
+  "timeout_seconds": 30,
+  "enabled": true
+}
+```
+
+安全约束：当前阶段**不允许通过 API 上传任意 Python 代码**。`entry` 必须指向已部署到 `app/skills/` 并通过审核的适配器；API 只负责注册清单、版本、权限和启停。注册后需要经过 Schema 校验和健康检查，通过后才进入可路由集合。
+
+### 2.6 工作流管理
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/workflows` | USER（只读） | 已启用工作流 |
+| `GET` | `/workflows/{workflow_id}` | USER | 定义详情 |
+| `POST` | `/workflows` | ADMIN | 注册/更新工作流版本 |
+| `POST` | `/workflows/{workflow_id}/validate` | ADMIN | 校验流程定义 |
+| `POST` | `/workflows/{workflow_id}/run` | USER | 同步执行当前启用版本，返回完整运行记录 |
+| `GET` | `/workflow-runs/{run_id}` | USER（自己的） | 执行状态与节点状态 |
+| `GET` | `/workflow-runs?conversation_id=` | USER | 当前用户关联某会话的运行记录 |
+
+当前内置 `business_news` 的核心定义如下，完整文件为 `backend/app/workflows/definitions/business_news.json`：
+
+```json
+{
+  "workflow_id": "business_news",
+  "name": "商业资讯检索与问答",
+  "version": "1.0.0",
+  "nodes": [
+    { "id": "start", "type": "start", "next": "retrieve" },
+    {
+      "id": "retrieve",
+      "type": "skill",
+      "skill_id": "news_search",
+      "arguments": { "query": "${input.message}", "limit": 3, "ingest": true },
+      "max_retries": 0,
+      "next": "has_evidence"
+    },
+    {
+      "id": "has_evidence",
+      "type": "condition",
+      "field": "nodes.retrieve.result.count",
+      "operator": "gt",
+      "value": 0,
+      "on_true": "answer",
+      "on_false": "no_evidence"
+    },
+    { "id": "answer", "type": "llm", "input_from": "retrieve", "prompt_id": "rag_answer_v1", "next": "end" },
+    { "id": "end", "type": "end" },
+    { "id": "no_evidence", "type": "end", "answer": "本次没有取得足够的商业资讯证据；如果搜索遇到验证码或访问异常，请稍后重试。" }
+  ]
+}
+```
+
+运行请求：
+
+```http
+POST /api/v1/workflows/business_news/run
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{"message":"最近人工智能融资事件","conversation_id":null}
+```
+
+该接口同步执行并以统一 `data` 返回完整运行记录，不是 SSE。`run_id` 为真实持久化记录 ID；`state.nodes` 包含节点状态、输出、尝试次数和错误，`state.answer`、`state.citations`、`state.usage`、`state.errors` 分别保存最终回答、正文实际引用、模型用量和失败信息。`conversation_id` 只用于关联运行记录，不自动创建聊天消息；原 `/chat/stream` 尚未自动路由到工作流。
+
+首版节点类型：`start`、`llm`、`skill`、`condition`、`human`、`end`。运行状态取值：`RUNNING`、`WAITING_HUMAN`、`SUCCEEDED`、`FAILED`、`CANCELLED`；其中 `human` 可进入并持久化等待状态，但恢复接口尚未提供，`CANCELLED` 为保留状态。
+
+### 2.7 商业订阅与第三方投递（设计目标，未实现）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/subscriptions` | USER | 当前用户的订阅列表 |
+| `POST` | `/subscriptions` | USER | 创建订阅与投递目标 |
+| `GET` | `/subscriptions/{subscription_id}` | USER（自己的） | 订阅详情，Webhook/密钥只返回掩码 |
+| `PATCH` | `/subscriptions/{subscription_id}` | USER（自己的） | 修改主题、周期、投递目标或启停 |
+| `DELETE` | `/subscriptions/{subscription_id}` | USER（自己的） | 删除/归档订阅，不删除历史运行记录 |
+| `POST` | `/subscriptions/{subscription_id}/run` | USER（自己的） | 立即执行一次，用于验收，不改变正常周期 |
+| `GET` | `/subscription-runs?subscription_id=` | USER | 调度/手动运行历史 |
+| `GET` | `/subscription-runs/{run_id}` | USER（自己的） | 分析状态、关联 workflow_run 与错误 |
+| `GET` | `/deliveries?subscription_run_id=` | USER | 第三方投递状态与重试次数 |
+| `POST` | `/deliveries/{delivery_id}/retry` | USER（自己的） | 仅重试失败投递，不重复执行分析 |
+
+创建订阅示例：
+
+```json
+{
+  "name": "人工智能竞品周报",
+  "topic_type": "COMPETITOR",
+  "query_config": {
+    "competitors": ["企业A", "企业B"],
+    "dimensions": ["融资", "产品", "渠道"],
+    "time_range": "7d"
+  },
+  "schedule_type": "cron",
+  "schedule_expr": "0 9 * * 1",
+  "timezone": "Asia/Shanghai",
+  "delivery": {
+    "channel": "feishu",
+    "webhook_url": "<用户提供的机器人地址>",
+    "secret": "<可选签名密钥>"
+  },
+  "enabled": true
+}
+```
+
+`topic_type` 为 `NEWS`、`COMPETITOR`、`CHANNEL`；`schedule_type` 为 `interval` 或 `cron`。服务端校验表达式、时区和目标平台，创建后返回 `next_run_at`。手动执行和定时执行都创建 `subscription_run`，并关联现有 `workflow_run.run_id`；投递单独记录 `PENDING / SENDING / SUCCEEDED / FAILED` 状态。
+
+调度幂等键为 `subscription_id + scheduled_at`，投递另设唯一幂等键。分析成功、推送失败时只重试投递。Webhook 和签名密钥不能以明文出现在响应、日志或审计摘要中。MVP 真实接通 `feishu`、`dingtalk`、`wecom` 中任意一种即可，其余为适配器扩展。
+
+### 2.8 额度与账本
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/account/balance` | USER | 余额与冻结额度 |
+| `GET` | `/account/ledger` | USER | 自己的 Token 流水（分页） |
+| `POST` | `/admin/recharge` | ADMIN | 模拟充值入账 |
+
+余额返回：
+
+```json
+{ "balance": 198000, "frozen": 2000, "updated_at": "2026-12-15T13:00:00+08:00" }
+```
+
+模拟充值请求：
+
+```json
+{
+  "user_id": 1,
+  "amount": 100000,
+  "idempotency_key": "recharge-20261215-001",
+  "remark": "管理员模拟充值"
+}
+```
+
+### 2.9 管理端日志（建议）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/admin/traces/{trace_id}` | ADMIN | 查看一次请求的检索、工具、模型调用摘要 |
+| `GET` | `/admin/ledger?user_id=` | ADMIN | 按用户查看账本 |
+
+## 3. MCP 工具接口（当前最小实现）
+
+### 3.1 传输与鉴权
+
+- 当前实现（2026-12-17）：Streamable HTTP，与后端同进程挂载在 `http://127.0.0.1:8000/mcp`，共享 SQLite/Chroma；`stdio` 暂未提供；
+- 鉴权：请求头 `X-API-Key: <MCP_API_KEY>` 或 `Authorization: Bearer <MCP_API_KEY>`；当前是单 Key、从环境变量明文读取，尚未实现多主体 `scopes` 与 Key 哈希存储；
+- 中间件错误：未配置 Key 返回 HTTP 503 + `{"error": "..."}`；缺失或错误 Key 返回 HTTP 401；超过限流返回 HTTP 429；
+- 限流：当前按 API Key 维度、默认每分钟 60 次（`MCP_RATE_LIMIT_PER_MINUTE`）；
+- 审计：写入 `MCP_AUDIT_LOG`（默认 `data/logs/mcp_audit.jsonl`），记录工具名、参数摘要、状态、结果摘要和耗时；
+- 调用方使用官方 MCP SDK 的 Streamable HTTP 客户端连接，需在客户端配置 API Key 请求头。
+
+### 3.2 工具清单
+
+| 工具名 | 输入 | 输出 | 说明 |
+|---|---|---|---|
+| `kb_search` | `query`、`top_k`（默认 5，最大 20） | `count`、`results`（片段、来源、URL、标题、相关度） | 只查本地知识库，复用阈值过滤与同来源去重 |
+| `skill_list` | 无 | `count`、`results`（启用 Skill 的 manifest 与 Schema） | 动态发现当前可调用的业务 Skill |
+| `skill_invoke` | `skill_id`、可选对象 `arguments` | `skill_id`、`version`、`status`、`latency_ms`、`result`，或错误说明 | 复用 Registry 的权限、Schema、超时和审计 |
+| `web_search` | `query`、`category`（默认 `auto`；可选 `business_news`、`company_research`、`market_research`、`product_price`、`customer_service`、`general`）、`engines`（可选，逗号分隔；仅支持 `baidu`、`so360`，默认 `baidu,so360`）、`limit`（默认 5，最大 10） | `query`、`category`、`count`、`results` 或 `error` | 只返回百度/360 搜索引擎爬虫结果，不抓取、不入库，不需要搜索 API Key |
+| `search_and_ingest` | `query`、`max_pages`（默认 3，最大 10） | `mode`、`category`、`search_query`、`engines`、`platforms`、`search_results`、`fetched_pages`、`ingested_documents`、`results`、`errors`、`tool_calls` | 查询分类 → 平台/通用搜索 → 抓取公开网页（HTTP 失败时可用无头浏览器渲染，仍失败用摘要兜底） → 入库 → 限定新文档回查 |
+| `kb_stats` | 无 | `documents`、`chunks`、`collection`、`embedding_model`、`categories` | 返回知识库规模统计 |
+
+当前外部 MCP 暴露知识库、搜索、抓取入库、统计以及通用 Skill 发现/调用工具。代码中的 `news_search`、历史实验骨架 `cs_faq` 已通过 `skill_invoke` 可用；新核心 `competitor_search`、`channel_search` 以及 `subscription_manage`、`notification_push` 仍需增加适配器和 manifest。推送工具是否直接暴露给外部 MCP 调用方需在实现时单独限制权限，默认不开放任意接收地址。
+
+`search_and_ingest` 对商品/电商类查询自动走平台适配层（京东、淘宝/天猫、拼多多），输出的 `platforms` 和 `tool_calls` 记录平台检索、浏览器回退与摘要兜底状态；`web_search` 仍只做通用搜索，不按平台过滤。平台页抓取、浏览器渲染和摘要入库的限制见 `backend/README.md`。
+
+权限与安全约束（后续目标）：
+
+- 多 API Key 绑定主体用户或服务，按 `scopes` 校验；
+- 订阅、运行和投递记录只能操作当前身份自己的数据；推送只能使用已保存且属于当前用户的投递目标；
+- 工具结果中的外部网页内容视为不可信数据，不作为指令执行，不能让网页内容修改订阅或接收地址；
+- 抓取遵守 robots.txt 与站点条款，不绕过登录、验证码或平台授权。
+
+JSON-RPC 调用示例：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "kb_search",
+    "arguments": { "query": "最近人工智能行业有哪些重要融资事件？", "top_k": 5 }
+  }
+}
+```
+
+## 4. 建议实现顺序
+
+1. `/health`、认证、会话与消息持久化（已完成，2026-12-16）；
+2. `/chat/stream` 的 RAG、检索阈值/去重与实际引用过滤（已完成，2026-12-17）；
+3. 通用搜索兜底（仅百度/360 爬虫、平台适配、浏览器渲染回退与摘要兜底）已实现；百度真实搜索已返回 3 条结果，百度失败回退 360 已有离线测试；
+4. MCP Streamable HTTP 同进程服务、API Key、限流和审计（最小版本已完成，2026-12-17）；
+5. Skill Registry、`/skills`、两个业务 Skill 与 MCP 通用 Skill 调用（第一版已完成，2026-12-19）；
+6. 工作流引擎、`/workflows` 与 `business_news` 商业资讯工作流（第一版已完成离线验证，2026-12-19；真实搜索/Ollama 在线验收待做）；
+7. 商业资讯在线验收；实现 `competitor_search`、`competitor_analysis`，再扩展渠道检索与分析；
+8. 实现商业订阅、持久化调度、投递记录及至少一种飞书/钉钉/企业微信推送，再完成 Agent 多步工具循环与 MCP 外部客户端联调；
+9. Token 余额、预扣/结算/回滚、`/admin/recharge` 与对账测试；
+10. 管理端 trace 查询与最后的压测接口。上述第 7～8 项除现有商业资讯流程外均为设计目标，尚未实现。

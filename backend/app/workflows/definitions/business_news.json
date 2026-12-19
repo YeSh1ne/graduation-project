@@ -1,0 +1,52 @@
+{
+  "workflow_id": "business_news",
+  "name": "商业资讯检索与问答",
+  "version": "1.0.0",
+  "description": "搜索并抓取商业资讯正文，去重入库后回查证据，充分时生成带引用回答，否则明确结束。",
+  "enabled": true,
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "next": "retrieve"
+    },
+    {
+      "id": "retrieve",
+      "type": "skill",
+      "skill_id": "news_search",
+      "arguments": {
+        "query": "${input.message}",
+        "limit": 3,
+        "ingest": true
+      },
+      "max_retries": 0,
+      "next": "has_evidence"
+    },
+    {
+      "id": "has_evidence",
+      "type": "condition",
+      "field": "nodes.retrieve.result.count",
+      "operator": "gt",
+      "value": 0,
+      "on_true": "answer",
+      "on_false": "no_evidence"
+    },
+    {
+      "id": "answer",
+      "type": "llm",
+      "input_from": "retrieve",
+      "prompt_id": "rag_answer_v1",
+      "max_retries": 0,
+      "next": "end"
+    },
+    {
+      "id": "end",
+      "type": "end"
+    },
+    {
+      "id": "no_evidence",
+      "type": "end",
+      "answer": "本次没有取得足够的商业资讯证据；如果搜索遇到验证码或访问异常，请稍后重试。"
+    }
+  ]
+}

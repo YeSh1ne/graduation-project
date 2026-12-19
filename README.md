@@ -1,0 +1,119 @@
+# 商业资讯与客户服务的 Agent 系统
+
+广东工业大学本科毕业设计项目仓库骨架（Python 单栈）。
+
+## 原始材料
+
+- [毕业设计任务书7-商业资讯与客户服务的Agent系统开发.docx](</E:/桌面/毕业设计/毕业设计任务书7-商业资讯与客户服务的Agent系统开发.docx>)
+- [architecture.html](</E:/桌面/毕业设计/architecture.html>)：原 v1 架构图，保留作对比参考
+- [落地顺序.txt](</E:/桌面/毕业设计/落地顺序.txt>)：原开发顺序，已由 [docs/scope.md](docs/scope.md) 中的计划替代
+- [开发顺序.txt](</E:/桌面/毕业设计/开发顺序.txt>)：已确认的开发原则——先打通「数据 → RAG → Agent Skill → 工作流 → MCP」的最小链路
+
+## 项目文档
+
+| 文档 | 内容 |
+|---|---|
+| [docs/scope.md](docs/scope.md) | 范围声明：做什么、不做什么、验收关卡 |
+| [docs/architecture.md](docs/architecture.md) | v2 架构：分层、请求时序、部署、Agent/Skill/工作流设计 |
+| [docs/architecture-v2.html](docs/architecture-v2.html) | v2 架构可视化页面（浏览器直接打开） |
+| [docs/er.md](docs/er.md) | 数据库 ER 图与表说明 |
+| [docs/api.md](docs/api.md) | REST / SSE / MCP 接口约定 |
+| [docs/experiments.md](docs/experiments.md) | 评测集格式、指标与实验矩阵 |
+| [docs/handoff.md](docs/handoff.md) | 当前进度、商业资讯工作流、测试结果与交接验收清单 |
+| [docs/thesis-outline.md](docs/thesis-outline.md) | 论文三级目录、章节写作要点与引用建议 |
+| [docs/references.md](docs/references.md) | 按主题整理的 48 条参考文献（2026-12-17 已逐条核验；GB/T 7714-2015 风格） |
+| [docs/reference-verification.md](docs/reference-verification.md) | 48 条参考文献的逐条核验记录与修正说明 |
+| [毕业论文-目录与参考文献-核验版.docx](</E:/桌面/毕业设计/毕业论文-目录与参考文献-核验版.docx>) | 论文目录与参考文献 Word 工作稿（v1.1，48 条参考文献已核验） |
+
+## 已确认的关键决策
+
+- 业务口径（2026-12-19 指导老师澄清）：保留任务书名称，但“客户服务”指面向企业的**商业信息与分析服务**，核心为商业资讯、竞品分析、渠道分析、用户订阅、定时触发和飞书/钉钉/企业微信消息推送；不再把 FAQ、订单、工单和转人工作为本期必做内容。新增能力目前均为设计目标，尚未实现。
+- 技术路线：**Python 单栈**（FastAPI + Uvicorn + SQLAlchemy + MySQL + Redis + Chroma）；当前开发/演示阶段先使用 SQLite，接通额度和限流阶段再切回 MySQL/Redis。
+- 本地模型：Ollama + Qwen3.5-9B（Q4_K_M，必要时降级 Qwen3.5-4B）；外部 API 可用 Qwen3.8-Flash/Max 做对比或评审；Embedding 使用 BAAI/bge-m3（CPU），重排留到后续阶段。
+- 不接入真实支付：只做 Token 余额、流水、预扣/结算/回滚与模拟充值。
+- 核心工作：通用搜索与 RAG、可扩展 Skill 机制、多工作流编排、MCP 接口服务与评测。
+- 范围冻结时间：2027-02-28；之后不再新增功能。
+
+## 仓库结构
+
+```text
+backend/                 FastAPI 后端（最小骨架已建立）
+  app/
+    api/                 路由层
+    core/                配置与安全
+    services/            跨领域业务服务（账号、会话、额度、账本）
+    db/                  数据模型与会话
+    rag/                 采集、切片、向量化、检索、重排
+    agent/               Agent Runtime、Skill Registry、工具循环
+    skills/              各 Skill 实现
+    workflows/           工作流引擎与定义
+    mcp_server/          MCP 服务
+    eval/                评测脚本与数据集
+  tests/
+frontend/                Vue 3 + Vite 前端（登录/聊天页已实现）
+docs/                    设计文档
+data/                    原始快照、处理结果与向量库（不提交 Git）
+```
+
+## 快速开始
+
+环境尚未初始化时，先看 `backend/README.md` 和 `frontend/README.md`。
+
+当前阶段（RAG、认证、会话、通用搜索与 MCP）不依赖 MySQL/Redis，可以跳过数据库和 Docker：
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+copy .env.example .env
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+> 启动后端时请使用 `backend\.venv\Scripts\python.exe`，不要直接运行全局 `uvicorn`。全局 Python（例如 Anaconda）里可能缺少 `chromadb`，此时首页和登录正常，但聊天会返回错误码 `50000`、提示“检索或会话初始化失败”。完整排查说明见 [backend/README.md](backend/README.md)。
+
+健康检查：`GET http://127.0.0.1:8000/health`。
+
+FastAPI + Uvicorn 可以直接在 Windows 上运行，不需要 Linux 或 WSL2。
+
+当前阶段（2026-12-19）：知识库保留 200 篇真实商业资讯种子数据（中国新闻网 100 篇、钛媒体 100 篇，入库 1803 个切片）；BGE-M3 检索已加入相似度阈值过滤、同文档/同链接去重，只返回回答正文实际引用的来源。每轮问题都会重新判断是否检索：非商品问题只有在知识库强命中（最高相似度 ≥ 0.66）时直接回答，商品价格/对比问题强制走平台检索，商品发现/选购问题走通用搜索，平台检索为空时回退通用搜索；普通抓取失败时可按配置使用本机 Edge/Chrome 无头浏览器渲染，仍失败才回退搜索摘要，清洗入库后再回查。搜索层只使用百度、360 搜索引擎爬虫（`SEARCH_PROVIDER=crawl`、`SEARCH_ENGINES=baidu,so360`），不调用搜索 API 或元搜索服务；百度优先，失败或无结果时继续尝试 360。百度是实验性 HTML 适配，可能受 robots、页面变化与验证码影响。搜索失败会在回答中说明“检索暂时失败”，不会伪装成“没有资料”。后端同时通过 `/mcp` 提供 MCP Streamable HTTP 服务（工具为 `kb_search`、`skill_list`、`skill_invoke`、`web_search`、`search_and_ingest`、`kb_stats`）。详细说明见 [backend/README.md](backend/README.md) 和 [docs/architecture.md](docs/architecture.md)。
+
+### 通用搜索与 MCP（当前实现）
+
+- 数据源已从固定站点采集升级为**通用搜索工具层**：只抓取百度、360 搜索公开结果页（`baidu,so360`，百度优先、360 兜底），不使用搜索 API 或元搜索服务。商品/电商类问题先按平台选择器路由到京东、淘宝/天猫、拼多多，再在这些平台的域名内做公开检索，过滤店铺、评价、百科和广告页，只保留商品详情页 URL。
+- 每轮问题重新判断检索策略：非商品问题知识库强命中（最高相似度 ≥ 0.66）才直接回答，否则执行查询分类 → 搜索 → 公开网页抓取 → 正文提取 → 去重 → 入库 → 限定新文档回查；商品问题不沿用旧知识库片段作答，强制重新检索——具体商品/价格走平台检索，商品发现/选购走通用搜索，平台无结果回退通用搜索。平台商品页普通抓取失败时，先按 `SEARCH_BROWSER_ENABLED` 用本机 Edge/Chrome 无头浏览器渲染公开页面；仍失败时，达到 `SEARCH_SNIPPET_MIN_CHARS` 的搜索摘要可作为受限证据入库，来源标注“（搜索摘要）”；摘要不足则不写入。搜索失败或 360 访问异常时会在回答中说明“检索暂时失败”，知识库问答仍可用，且不会伪造搜索结果。
+- MCP 服务与后端同进程挂载：`http://127.0.0.1:8000/mcp`。请求需带 `X-API-Key: <MCP_API_KEY>`（或 Bearer），Key 配置在 `backend/.env`；当前为开发用值，交付前必须更换。工具支持本地知识库检索、Web 搜索、搜索并入库和知识库统计。
+- 当前种子数据仍以中国新闻网/钛媒体批次为主；百度与 360 爬虫均已实现。默认 `baidu,so360` 不需要搜索 Key，百度结果链接会解析为原网页 URL，百度失败或无结果时继续尝试 360；2026-12-19 真实百度搜索已返回 3 条结果。百度是实验性 HTML 适配，robots 禁止通用爬虫，且页面结构、验证码和访问控制可能变化，因此不保证持续可用，不绕过风控。
+- 平台适配与抓取实测（2026-12-18）：淘宝/天猫结果可带摘要并进入摘要兜底入库；京东移动商品页用本机 Edge 无头浏览器渲染后可取得约 760 字商品正文并入库，但京东桌面页会跳频控页、淘宝/天猫商品页会跳登录页，普通 HTTP 抓取仍只得到 JS 壳或提示页；京东结果还会随 360 返回波动；拼多多在 360 公开索引中几乎没有商品详情页，结果通常为 0。平台页筛选和浏览器回退不绕过登录、验证码或平台风控；要稳定获取价格、SKU、库存等结构化数据，需要后续接入官方开放平台/联盟 API。
+
+### Skill Registry（2026-12-19）
+
+- 已实现 manifest 注册、版本切换/回滚、启停、权限、JSON Schema 输入输出校验、超时和 `tool_calls` 审计；代码已有 `news_search` 和历史实验骨架 `cs_faq`。
+- REST 路径为 `/api/v1/skills`，管理操作需要 ADMIN；MCP 通过 `skill_list`、`skill_invoke` 动态发现和调用已启用 Skill。
+- 当前尚未接入完整 Agent 工具循环。新核心规划为 `news_search`、`competitor_search`、`channel_search`，分析报告由竞品/渠道工作流完成；传统 FAQ、订单、工单不再作为本期必做内容。
+
+### 商业资讯工作流（2026-12-19）
+
+- 已新增 `business_news` 工作流及 `workflows`、`workflow_versions`、`workflow_runs` 持久化表，支持定义/版本注册、条件分支、节点重试、人工等待状态、失败记录和运行历史查询。
+- 节点固定为 `start → retrieve → has_evidence → answer → end`。`retrieve` 调用 `news_search(limit=3, ingest=true)`，完成百度/360 搜索、正文抓取、去重入库与回查；无证据时进入 `no_evidence`，不调用模型。
+- 登录后调用 `POST /api/v1/workflows/business_news/run`，请求体为 `{"message":"最近人工智能融资事件","conversation_id":null}`；返回 `run_id`、节点状态、回答、实际引用、用量和错误信息，可通过 `/api/v1/workflow-runs/{run_id}` 回查。
+- 这是独立非流式接口，不改动原 `/chat/stream`。`conversation_id` 仅用于关联运行记录，不会自动创建聊天消息；真实搜索与 Ollama 在线端到端验收尚待执行。详见 [docs/handoff.md](docs/handoff.md)。
+
+前端已实现最小登录/注册和聊天页面。后端保持运行时，另开一个终端：
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+浏览器打开 `http://localhost:5173/`。演示账号为 `demo / demo-password`（首次登录会自动注册），也可以直接注册新账号。前端详细说明见 [frontend/README.md](frontend/README.md)。
+
+> MySQL/Redis 在额度、限流等阶段再配置。没有 Docker 时可以使用 Windows 原生方案（MySQL 8 安装包、Memurai 等 Redis 兼容服务）；有 Docker 时再执行 `docker compose up -d mysql redis`。
+>
+> 16GB 内存下，建议在 Docker Desktop 设置中限制内存（例如 4GB），并避免同时运行多个重型应用。Ollama 用原生方式运行，不放进 Docker。
+
+## 下一步
+
+1. 12 月关卡进展：数据源试点已完成（200 篇真实资讯、1803 个切片可检索）；论文目录初稿与 48 条参考文献工作稿已完成并逐条核验（见 `docs/thesis-outline.md`、`docs/references.md`、`docs/reference-verification.md`）；评测集尚未建立。
+2. 第一版 RAG 垂直切片已在 SQLite + 本地 Chroma + Ollama 上跑通，JWT、会话接口和最小登录聊天页已完成；后续补端到端异常处理、评测集与更完整的会话管理。
+3. Skill Registry 第一版与商业资讯工作流第一版已完成，后端 101 项测试、语法检查和前端构建通过；下一阶段：商业资讯在线验收 → `competitor_search` 与竞品分析工作流 → 渠道分析 → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 评测与额度/Redis。新增竞品、渠道、订阅和推送目前只有设计文档，尚未实现。

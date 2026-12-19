@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-canvas-width="1440" data-canvas-height="1800" style="width:1440px;height:1800px;">
+<head>
+<meta charset="UTF-8">
+<title>AI知识库平台完整架构图</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1440px; height: 1800px; font-family: "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f172a; color: #e2e8f0; }
+  main { width: 1440px; height: 1800px; padding: 36px 40px; }
+  h1 { font-size: 30px; font-weight: 700; color: #f8fafc; margin-bottom: 6px; }
+  .subtitle { font-size: 15px; color: #94a3b8; margin-bottom: 28px; }
+
+  .layer { border-radius: 16px; padding: 22px 24px; margin-bottom: 22px; position: relative; }
+  .layer-title { font-size: 18px; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+  .layer-title .badge { font-size: 12px; font-weight: 500; padding: 3px 10px; border-radius: 10px; }
+
+  .grid { display: grid; gap: 14px; }
+  .node { border-radius: 12px; padding: 16px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); }
+  .node h3 { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+  .node p { font-size: 12.5px; color: #94a3b8; line-height: 1.6; }
+  .node ul { margin-left: 14px; font-size: 12.5px; color: #cbd5e1; line-height: 1.8; }
+
+  /* 配色 */
+  .l-access { background: linear-gradient(135deg, rgba(59,130,246,0.12), rgba(59,130,246,0.04)); border: 1px solid rgba(59,130,246,0.3); }
+  .l-access .badge { background: rgba(59,130,246,0.2); color: #93c5fd; }
+
+  .l-user { background: linear-gradient(135deg, rgba(168,85,247,0.12), rgba(168,85,247,0.04)); border: 1px solid rgba(168,85,247,0.3); }
+  .l-user .badge { background: rgba(168,85,247,0.2); color: #d8b4fe; }
+
+  .l-core { background: linear-gradient(135deg, rgba(16,185,129,0.12), rgba(16,185,129,0.04)); border: 1px solid rgba(16,185,129,0.3); }
+  .l-core .badge { background: rgba(16,185,129,0.2); color: #6ee7b7; }
+
+  .l-pay { background: linear-gradient(135deg, rgba(245,158,11,0.12), rgba(245,158,11,0.04)); border: 1px solid rgba(245,158,11,0.3); }
+  .l-pay .badge { background: rgba(245,158,11,0.2); color: #fbbf24; }
+
+  .l-storage { background: linear-gradient(135deg, rgba(99,102,241,0.12), rgba(99,102,241,0.04)); border: 1px solid rgba(99,102,241,0.3); }
+  .l-storage .badge { background: rgba(99,102,241,0.2); color: #a5b4fc; }
+
+  .l-pipe { background: linear-gradient(135deg, rgba(236,72,153,0.12), rgba(236,72,153,0.04)); border: 1px solid rgba(236,72,153,0.3); }
+  .l-pipe .badge { background: rgba(236,72,153,0.2); color: #f9a8d4; }
+
+  .l-base { background: linear-gradient(135deg, rgba(100,116,139,0.12), rgba(100,116,139,0.04)); border: 1px solid rgba(100,116,139,0.3); }
+
+  html, body { height: auto; }
+  main { height: auto; min-height: 1800px; }
+  .l-base .badge { background: rgba(100,116,139,0.2); color: #cbd5e1; }
+
+  .row-2 { grid-template-columns: 1fr 1fr; }
+  .row-3 { grid-template-columns: repeat(3, 1fr); }
+  .row-4 { grid-template-columns: repeat(4, 1fr); }
+  .row-5 { grid-template-columns: repeat(5, 1fr); }
+  .row-6 { grid-template-columns: repeat(6, 1fr); }
+
+  .l-rate { background: linear-gradient(135deg, rgba(239,68,68,0.12), rgba(239,68,68,0.04)); border: 1px solid rgba(239,68,68,0.3); }
+  .l-rate .badge { background: rgba(239,68,68,0.2); color: #fca5a5; }
+
+  .arrow { text-align: center; color: #475569; font-size: 22px; margin: -6px 0 10px; }
+
+  .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 6px; margin-right: 6px; margin-top: 6px; background: rgba(255,255,255,0.08); color: #cbd5e1; }
+</style>
+</head>
+<body>
+<main data-canvas-root>
+  <h1>AI 知识库平台 · 完整系统架构图</h1>
+  <div class="subtitle">数据爬取 / 清洗 / 入库 → RAG 对话 → 用户登录 · Token 额度 · 支付账单 · WorkBuddy MCP 服务</div>
+
+  <!-- 接入层 -->
+  <section class="layer l-access">
+    <div class="layer-title">① 接入层 <span class="badge">用户与外部客户端入口</span></div>
+    <div class="grid row-3">
+      <div class="node">
+        <h3>Web 对话页面</h3>
+        <p>用户登录后进入，三大场景聊天：音乐 / 商业 / 热点资讯，会话管理、引用来源展示、富文本回答。</p>
+        <span class="tag">HTTP/JSON</span><span class="tag">Token 鉴权</span>
+      </div>
+      <div class="node">
+        <h3>WorkBuddy MCP Server</h3>
+        <p>标准 MCP JSON-RPC 协议，对外暴露知识库检索工具，供 Cursor / Windsurf / 第三方 Agent 调用。</p>
+        <span class="tag">MCP Tools</span><span class="tag">API Key</span>
+      </div>
+      <div class="node">
+        <h3>开放 API（预留）</h3>
+        <p>第三方系统接入，按 AppKey 限流、计费，可对接小程序 / 公众号 / 企业内部系统。</p>
+        <span class="tag">RESTful</span><span class="tag">Webhook</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow">▼</div>
+
+  <!-- 用户与账户层 -->
+  <section class="layer l-user">
+    <div class="layer-title">② 用户系统层 <span class="badge">登录 · 注册 · 个人中心</span></div>
+    <div class="grid row-4">
+      <div class="node">
+        <h3>账号注册 / 登录</h3>
+        <ul>
+          <li>手机号 + 验证码</li>
+          <li>邮箱 / 密码登录</li>
+          <li>第三方 OAuth（微信 / Google）</li>
+          <li>JWT 签发与刷新</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>用户资料管理</h3>
+        <ul>
+          <li>昵称、头像、身份标签</li>
+          <li>会员等级 / 套餐</li>
+          <li>多端会话同步</li>
+          <li>账户安全设置</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>Token 额度管理</h3>
+        <ul>
+          <li>剩余 Token 余额查询</li>
+          <li>每次对话实时扣减</li>
+          <li>免费额度 / 赠送额度</li>
+          <li>超额拦截与提示</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>权限与限流</h3>
+        <ul>
+          <li>角色权限（普通 / 会员 / 管理员）</li>
+          <li>单用户 QPS 限流</li>
+          <li>敏感词与内容审核</li>
+          <li>操作日志留痕</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow">▼</div>
+
+  <!-- 限流与配额层 -->
+  <section class="layer l-rate">
+    <div class="layer-title">②.5 限流与配额策略 <span class="badge">多级限流 · 防刷 · 保护大模型与检索资源</span></div>
+    <div class="grid row-6">
+      <div class="node">
+        <h3>用户级限流</h3>
+        <ul>
+          <li>按 user_id 统计 QPS / 分钟次数</li>
+          <li>免费用户 / 会员 / 企业档不同配额</li>
+          <li>并发会话数上限</li>
+          <li>超额返回 429 + 重试提示</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>接口级限流</h3>
+        <ul>
+          <li>对话接口 / 检索接口 / MCP 工具分别限流</li>
+          <li>单接口独立阈值，互不影响</li>
+          <li>按 biz_type 分配调用配额</li>
+          <li>突发流量排队或降级</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>IP / 设备限流</h3>
+        <ul>
+          <li>未登录访客按 IP 限流</li>
+          <li>同一设备多账号识别防刷</li>
+          <li>异常高频 IP 临时封禁</li>
+          <li>验证码 / 人机校验兜底</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>Token 配额校验</h3>
+        <ul>
+          <li>调用前预扣额度，不足直接拦截</li>
+          <li>免费额度 / 赠送额度 / 套餐额度分层</li>
+          <li>失败回滚预扣 Token</li>
+          <li>低余额提前预警</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>全局系统限流</h3>
+        <ul>
+          <li>LLM 并发上限，防止 GPU 打满</li>
+          <li>检索服务总 QPS 保护</li>
+          <li>高峰期排队队列 + 优先级调度</li>
+          <li>降级策略：关闭长上下文 / 降 top_k</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>限流实现与存储</h3>
+        <ul>
+          <li>Redis 计数器 + 滑动窗口 / 令牌桶</li>
+          <li>限流规则可配置，按套餐下发</li>
+          <li>命中限流写入风控日志</li>
+          <li>阈值动态调整，支持灰度</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow">▼</div>
+
+  <!-- 计费与支付层 -->
+  <section class="layer l-pay">
+    <div class="layer-title">③ 支付与账单层 <span class="badge">充值 · 套餐 · 订单 · 流水</span></div>
+    <div class="grid row-5">
+      <div class="node">
+        <h3>套餐 / 充值包</h3>
+        <ul>
+          <li>月度 / 季度 / 年度会员</li>
+          <li>Token 充值包</li>
+          <li>免费试用额度</li>
+          <li>折扣与优惠券</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>支付网关</h3>
+        <ul>
+          <li>微信支付 / 支付宝</li>
+          <li>Stripe（海外）</li>
+          <li>支付回调验签</li>
+          <li>退款处理</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>订单中心</h3>
+        <ul>
+          <li>订单创建 / 状态流转</li>
+          <li>待支付 / 已支付 / 已退款</li>
+          <li>订单号幂等防重</li>
+          <li>发票申请</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>账单 / 流水</h3>
+        <ul>
+          <li>充值入账记录</li>
+          <li>对话消耗 Token 流水</li>
+          <li>余额变动明细</li>
+          <li>账单导出（CSV）</li>
+        </ul>
+      </div>
+      <div class="node">
+        <h3>对账与结算</h3>
+        <ul>
+          <li>每日支付对账</li>
+          <li>退款 / 异常单处理</li>
+          <li>第三方分成结算</li>
+          <li>财务报表导出</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow">▼</div>
+
+  <!-- 核心服务层 -->
+  <section class="layer l-core">
+    <div class="layer-title">④ 核心 RAG 服务层 <span class="badge">检索 · 大模型 · 回答生成</span></div>
+    <div class="grid row-3">
+      <div class="node">
+        <h3>混合检索服务</h3>
+        <p>关键词检索 + 向量召回，按时间范围、热度、场景标签过滤；Web 端与 MCP 端共用同一套检索逻辑。</p>
+        <span class="tag">BM25</span><span class="tag">向量相似度</span><span class="tag">重排序</span>
+      </div>
+      <div class="node">
+        <h3>LLM + RAG 推理</h3>
+        <p>上下文组装、Prompt 模板管理、引用溯源、回答生成；按场景切换音乐 / 商业 / 热点知识库。</p>
+        <span class="tag">上下文拼接</span><span class="tag">引用溯源</span><span class="tag">流式输出</span>
+      </div>
+      <div class="node">
+        <h3>会话与消息记录</h3>
+        <p>保存历史对话、多轮上下文、角色人设；支持会话重命名、删除、继续追问。</p>
+        <span class="tag">多轮对话</span><span class="tag">历史回溯</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow">▼</div>
+
+  <!-- 存储层 -->
+  <section class="layer l-storage">
+    <div class="layer-title">⑤ 数据存储层 <span class="badge">结构化 · 向量 · 缓存 · 文件</span></div>
+    <div class="grid row-4">
+      <div class="node">
+        <h3>MySQL / PostgreSQL</h3>
+        <p>用户账号、套餐订单、账单流水、会话记录、资讯元数据、财经指标、音乐标签等结构化数据。</p>
+      </div>
+      <div class="node">
+        <h3>向量数据库</h3>
+        <p>FAISS / Chroma / Milvus，存放文本 Embedding，用于 RAG 相似度召回；按场景分库隔离。</p>
+      </div>
+      <div class="node">
+        <h3>Redis 缓存</h3>
+        <p>登录态、Token 余额、热点资讯缓存、会话上下文、限流计数；降低数据库压力。</p>
+      </div>
+      <div class="node">
+        <h3>对象存储 OSS</h3>
+        <p>原始爬取文件、图片、音频、导出账单 CSV、发票附件等非结构化文件。</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="arrow">▼</div>
+
+  <!-- 数据流水线 -->
+  <section class="layer l-pipe">
+    <div class="layer-title">⑥ 数据流水线（离线定时） <span class="badge">爬取 → 清洗 → 分析 → 入库</span></div>
+    <div class="grid row-5">
+      <div class="node">
+        <h3>数据源采集</h3>
+        <p>资讯网站、财经接口、音乐平台 API、公开榜单；定时调度、分页、反爬、失败重试。</p>
+      </div>
+      <div class="node">
+        <h3>原始数据缓存</h3>
+        <p>原始 JSON / HTML / 文本备份，不可篡改，便于回溯与重跑清洗。</p>
+      </div>
+      <div class="node">
+        <h3>数据清洗</h3>
+        <p>去重、空值过滤、异常剔除、时间标准化、字段格式统一、垃圾内容过滤。</p>
+      </div>
+      <div class="node">
+        <h3>分析 & 向量化</h3>
+        <p>标签提取、摘要生成、热点打分、音乐风格分类；调用 Embedding 模型生成向量。</p>
+      </div>
+      <div class="node">
+        <h3>双库写入</h3>
+        <p>结构化字段写入 MySQL；文本向量写入向量库；更新时间戳与版本号。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 公共底座 -->
+  <section class="layer l-base">
+    <div class="layer-title">⑦ 公共支撑底座 <span class="badge">横切所有业务层</span></div>
+    <div class="grid row-4">
+      <div class="node">
+        <h3>鉴权与安全</h3>
+        <p>JWT 校验、API Key 管理、接口签名、敏感数据加密、防刷与风控。</p>
+      </div>
+      <div class="node">
+        <h3>限流与配额</h3>
+        <p>按用户 / 套餐 / 接口维度限流；Token 额度扣减与冻结；并发会话控制。</p>
+      </div>
+      <div class="node">
+        <h3>日志与监控</h3>
+        <p>爬虫日志、LLM 调用日志、支付流水日志、MCP 调用日志；指标监控与告警。</p>
+      </div>
+      <div class="node">
+        <h3>部署与运维</h3>
+        <p>容器化部署、服务拆分、定时任务调度、数据备份、灰度发布。</p>
+      </div>
+    </div>
+  </section>
+</main>
+</body>
+</html>

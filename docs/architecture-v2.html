@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>商业资讯与客户服务 Agent 系统 · v2 架构</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --ink: #0f172a;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --blue: #2563eb;
+    --violet: #7c3aed;
+    --green: #059669;
+    --amber: #d97706;
+    --rose: #e11d48;
+    --slate: #475569;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    line-height: 1.65;
+  }
+  main { max-width: 1440px; margin: 0 auto; padding: 28px 24px 64px; }
+  .hero {
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #0e7490 100%);
+    color: #fff;
+    border-radius: 24px;
+    padding: 34px 38px 30px;
+    margin-bottom: 26px;
+    box-shadow: 0 20px 45px rgba(15, 23, 42, .18);
+  }
+  .eyebrow { font-size: 13px; letter-spacing: .14em; opacity: .75; margin-bottom: 10px; }
+  .hero h1 { margin: 0 0 8px; font-size: 32px; letter-spacing: .02em; }
+  .subtitle { margin: 0 0 18px; font-size: 15px; opacity: .88; }
+  .meta { display: flex; flex-wrap: wrap; gap: 10px; }
+  .meta span {
+    font-size: 12px; padding: 4px 12px; border-radius: 999px;
+    background: rgba(255,255,255,.13); border: 1px solid rgba(255,255,255,.18);
+  }
+  .layer {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-left: 6px solid var(--slate);
+    border-radius: var(--radius);
+    padding: 20px 22px 22px;
+    margin-bottom: 14px;
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .04);
+  }
+  .layer.access { border-left-color: var(--blue); }
+  .layer.app { border-left-color: var(--violet); }
+  .layer.agent {
+    border-left-color: var(--green);
+    background: linear-gradient(135deg, #f0fdf4 0%, #ffffff 42%);
+    border-color: #bbf7d0;
+    border-left-color: var(--green);
+  }
+  .layer.capability { border-left-color: var(--amber); }
+  .layer.storage { border-left-color: #4f46e5; }
+  .layer.offline { border-left-color: var(--rose); margin-bottom: 0; }
+  .layer.cross { border-left-color: var(--slate); margin-bottom: 0; }
+  .layer-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+  .layer-head .num {
+    width: 30px; height: 30px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: #0f172a; color: #fff; font-size: 14px; font-weight: 700;
+  }
+  .layer-head h2 { font-size: 18px; margin: 0; }
+  .badge {
+    font-size: 11px; padding: 2px 10px; border-radius: 999px;
+    background: #f1f5f9; color: var(--muted); border: 1px solid var(--line);
+  }
+  .core-badge { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+  .grid { display: grid; gap: 12px; }
+  .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .grid.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .node {
+    border: 1px solid var(--line); border-radius: 12px;
+    padding: 13px 14px; background: #fff;
+  }
+  .node h3 { font-size: 14px; margin: 0 0 5px; }
+  .node p { font-size: 12.5px; color: var(--muted); margin: 0; }
+  .node ul { margin: 6px 0 0 16px; padding: 0; font-size: 12.5px; color: #334155; }
+  .node li { margin: 1px 0; }
+  .tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .tags span {
+    font-size: 11px; padding: 1px 7px; border-radius: 6px;
+    background: #f8fafc; border: 1px solid var(--line); color: var(--muted);
+  }
+  .arrow { text-align: center; color: #94a3b8; font-size: 20px; line-height: 1.2; margin: 2px 0 8px; }
+  .split { display: grid; grid-template-columns: 1.25fr .9fr; gap: 14px; margin-bottom: 26px; align-items: stretch; }
+  .pipe { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .pipe .step {
+    font-size: 12px; padding: 6px 10px; border-radius: 9px;
+    background: #fff1f2; border: 1px solid #fecdd3; color: #9f1239; white-space: nowrap;
+  }
+  .pipe .sep { color: #fda4af; font-size: 14px; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .panel {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 22px 24px; margin-bottom: 18px; box-shadow: 0 6px 18px rgba(15, 23, 42, .04);
+  }
+  .panel h2 { font-size: 18px; margin: 0 0 4px; }
+  .panel > .desc { font-size: 13px; color: var(--muted); margin: 0 0 16px; }
+  .flow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; counter-reset: step; }
+  .flow-item {
+    display: flex; gap: 10px; align-items: flex-start;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: #f8fafc; font-size: 13px;
+  }
+  .flow-item::before {
+    counter-increment: step; content: counter(step);
+    flex: 0 0 24px; height: 24px; border-radius: 50%;
+    background: #1e3a8a; color: #fff; font-size: 12px; font-weight: 700;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .deploy-stack { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .deploy-row { display: grid; gap: 12px; width: 100%; }
+  .deploy-row.r1 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .deploy-row.r2 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .deploy-box {
+    width: 100%; text-align: center; padding: 12px 14px; border-radius: 12px;
+    background: #f8fafc; border: 1px solid var(--line); font-size: 13px;
+  }
+  .deploy-box strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
+  .deploy-box small { color: var(--muted); font-size: 11.5px; }
+  .deploy-box.primary { background: #eff6ff; border-color: #bfdbfe; }
+  .deploy-box.gpu { background: #ecfdf5; border-color: #a7f3d0; }
+  .deploy-box.docker { background: #f5f3ff; border-color: #ddd6fe; }
+  .deploy-box.chain { background: #fffbeb; border-color: #fde68a; }
+  .deploy-arrow { color: #94a3b8; font-size: 18px; }
+  .changes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .change {
+    font-size: 13px; padding: 10px 12px; border-radius: 10px;
+    background: #f8fafc; border: 1px solid var(--line);
+  }
+  .change strong { color: #0f172a; }
+  .change .k { color: var(--green); font-weight: 700; }
+  footer { color: var(--muted); font-size: 12px; margin-top: 22px; text-align: center; }
+  footer a { color: var(--blue); text-decoration: none; }
+  @media (max-width: 1050px) {
+    .grid.four, .grid.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .split { grid-template-columns: 1fr; }
+    .deploy-row.r2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 760px) {
+    main { padding: 18px 14px 48px; }
+    .hero { padding: 24px 22px; }
+    .hero h1 { font-size: 24px; }
+    .grid.two, .grid.three, .flow, .changes { grid-template-columns: 1fr; }
+    .deploy-row.r1, .deploy-row.r2 { grid-template-columns: 1fr; }
+  }
+  @media print {
+    body { background: #fff; }
+    main { max-width: none; padding: 0; }
+    .layer, .panel, .hero { box-shadow: none; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="hero">
+    <div class="eyebrow">毕业设计 · 系统架构 v2</div>
+    <h1>商业资讯与客户服务 Agent 系统</h1>
+    <p class="subtitle">商业资讯 · 竞品分析 · 渠道分析 · 订阅推送 · Python 单栈 · 本地 Ollama · MCP</p>
+    <div class="meta">
+      <span>RTX 4060 Laptop 8GB / 16GB RAM</span>
+      <span>不接真实支付</span>
+      <span>2026-12-19 业务口径澄清</span>
+    </div>
+  </header>
+
+  <section class="layer access">
+    <div class="layer-head"><span class="num">1</span><h2>接入层</h2><span class="badge">用户与外部客户端入口</span></div>
+    <div class="grid three">
+      <article class="node">
+        <h3>Web 对话页</h3>
+        <p>登录、场景选择、流式对话、引用来源、会话历史与继续追问。</p>
+        <div class="tags"><span>Vue 3</span><span>SSE</span><span>JWT</span></div>
+      </article>
+      <article class="node">
+        <h3>管理后台</h3>
+        <p>Skill 启停与版本、工作流定义、Token 流水、调用日志查看。</p>
+        <div class="tags"><span>Skill Registry</span><span>Workflow</span><span>Audit</span></div>
+      </article>
+      <article class="node">
+        <h3>外部 MCP Client</h3>
+        <p>Cursor、Claude Desktop、MCP Inspector 等通过标准协议调用知识库与业务工具。</p>
+        <div class="tags"><span>MCP</span><span>API Key</span><span>工具级限流</span></div>
+      </article>
+    </div>
+  </section>
+  <div class="arrow">↓</div>
+
+  <section class="layer app">
+    <div class="layer-head"><span class="num">2</span><h2>应用层</h2><span class="badge">账号 · 会话 · 订阅 · 额度</span></div>
+    <div class="grid four">
+      <article class="node">
+        <h3>认证与会话</h3>
+        <ul><li>JWT 登录/校验</li><li>会话与消息</li><li>用户角色</li><li>多轮历史</li></ul>
+      </article>
+      <article class="node">
+        <h3>限流与额度</h3>
+        <ul><li>Redis 滑动窗口</li><li>按用户/接口限流</li><li>429 与重试提示</li><li>Token 预扣</li></ul>
+      </article>
+      <article class="node">
+        <h3>Token 账本</h3>
+        <ul><li>MySQL 流水</li><li>结算与回滚</li><li>管理员模拟充值</li><li>不接真实支付</li></ul>
+      </article>
+      <article class="node">
+        <h3>商业订阅与投递</h3>
+        <ul><li>资讯/竞品/渠道主题</li><li>cron 与间隔触发</li><li>增量去重和运行历史</li><li>飞书/钉钉/企业微信</li></ul>
+      </article>
+    </div>
+  </section>
+  <div class="arrow">↓</div>
+
+  <section class="layer agent">
+    <div class="layer-head"><span class="num">3</span><h2>Agent 编排层</h2><span class="badge core-badge">核心新增 · Skill / 工作流 / 追踪</span></div>
+    <div class="grid four">
+      <article class="node">
+        <h3>Agent Runtime</h3>
+        <p>意图路由、工具调用循环、短期记忆、护栏、失败降级。</p>
+        <div class="tags"><span>max turns</span><span>timeout</span><span>trace_id</span></div>
+      </article>
+      <article class="node">
+        <h3>Skill Registry</h3>
+        <p>manifest 注册、版本管理、权限、启停、动态加载；新增 Skill 不改核心代码。</p>
+        <div class="tags"><span>manifest</span><span>JSON Schema</span><span>版本回滚</span></div>
+      </article>
+      <article class="node">
+        <h3>Workflow Engine</h3>
+        <p>状态机/DAG；条件分支、重试、人工转接；执行状态持久化。</p>
+        <div class="tags"><span>run state</span><span>retry</span><span>human node</span></div>
+      </article>
+      <article class="node">
+        <h3>Trace &amp; Eval</h3>
+        <p>记录检索、模型、工具、Token 与耗时，支撑对比实验与论文分析。</p>
+        <div class="tags"><span>检索日志</span><span>工具日志</span><span>评测集</span></div>
+      </article>
+    </div>
+  </section>
+  <div class="arrow">↓</div>
+
+  <section class="layer capability">
+    <div class="layer-head"><span class="num">4</span><h2>能力层</h2><span class="badge">检索 · 模型 · 工具</span></div>
+    <div class="grid five">
+      <article class="node">
+        <h3>RAG</h3>
+        <p>每轮按问题类型与知识库置信度重新判断：非商品问题仅在强命中时直接回答，否则通用搜索；商品问题强制检索，具体商品走平台、发现类走通用搜索；平台为空回退通用搜索。BM25 + RRF + 重排为后续实验。</p>
+        <div class="tags"><span>top-k</span><span>citations</span></div>
+      </article>
+      <article class="node">
+        <h3>LLM Gateway</h3>
+        <p>统一本地与外部模型接口，处理流式、重试、usage 与版本记录。</p>
+        <div class="tags"><span>OpenAI-compatible</span><span>fallback</span></div>
+      </article>
+      <article class="node">
+        <h3>Embedding / Rerank</h3>
+        <p>BAAI/bge-m3（当前已接入）与 bge-reranker-base（后续重排），默认 CPU 运行。</p>
+        <div class="tags"><span>CPU</span><span>512 token</span></div>
+      </article>
+      <article class="node">
+        <h3>MCP Server / Client</h3>
+        <p>已实现同进程 /mcp（Streamable HTTP）、API Key、限流与审计；支持知识库、搜索、搜索入库、统计和通用 Skill 发现/调用。</p>
+        <div class="tags"><span>HTTP</span><span>API Key</span></div>
+      </article>
+      <article class="node">
+        <h3>业务工具</h3>
+        <p>商业资讯、竞品与渠道公开信息检索；订阅分析和第三方消息推送。</p>
+        <div class="tags"><span>news_search</span><span>competitor_search</span><span>channel_search</span></div>
+      </article>
+    </div>
+  </section>
+  <div class="arrow">↓</div>
+
+  <section class="layer storage">
+    <div class="layer-head"><span class="num">5</span><h2>数据层</h2><span class="badge">结构化 · 向量 · 缓存 · 文件</span></div>
+    <div class="grid four">
+      <article class="node">
+        <h3>MySQL 8</h3>
+        <p>用户、会话、消息、Token 账本、Skill/工作流、文档元数据、商业订阅、调度运行和投递记录。</p>
+      </article>
+      <article class="node">
+        <h3>Chroma 嵌入式</h3>
+        <p>chunk 向量与 metadata；可重建；文档版本切换时重建对应 chunk。</p>
+      </article>
+      <article class="node">
+        <h3>Redis 7</h3>
+        <p>登录缓存、限流计数、额度预扣；不作为余额的最终数据源。</p>
+      </article>
+      <article class="node">
+        <h3>本地文件</h3>
+        <p>原始快照、清洗中间结果、评测集、导出文件；不提交 Git。</p>
+      </article>
+    </div>
+  </section>
+
+  <div class="split" style="margin-top:14px">
+    <section class="layer offline">
+        <div class="layer-head"><span class="num">6</span><h2>数据流水线（种子 + 按需搜索）</h2><span class="badge">按问题类型与置信度触发</span></div>
+      <div class="pipe">
+        <span class="step">通用搜索 / 平台适配 / 种子采集</span><span class="sep">→</span>
+        <span class="step">原始快照</span><span class="sep">→</span>
+        <span class="step">清洗去重</span><span class="sep">→</span>
+        <span class="step">切片</span><span class="sep">→</span>
+        <span class="step">向量化</span><span class="sep">→</span>
+        <span class="step">增量索引</span>
+      </div>
+      <p class="hint">只使用百度、360 搜索引擎爬虫抓取公开结果页（百度优先、360 兜底），不调用搜索 API 或元搜索服务；商品/电商查询先按平台选择器路由到京东、淘宝/天猫、拼多多并做 site 限定检索；商品页普通抓取失败时可用本机 Edge/Chrome 无头浏览器渲染，仍失败才用搜索摘要兜底；公开页面抓取后保留来源、时间、原始快照和版本。</p>
+    </section>
+    <section class="layer cross">
+      <div class="layer-head"><span class="num">7</span><h2>横切能力</h2><span class="badge">贯穿所有层</span></div>
+      <div class="pipe">
+        <span class="step">鉴权/安全</span><span class="sep">·</span>
+        <span class="step">日志/监控</span><span class="sep">·</span>
+        <span class="step">评测</span><span class="sep">·</span>
+        <span class="step">Docker 部署</span>
+      </div>
+      <p class="hint">工具结果视为不可信内容；不提供任意 SQL/命令工具；密钥只放 .env。</p>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>一次对话的请求时序</h2>
+    <p class="desc">从用户输入到流式返回与额度结算；失败时释放预扣并记录 trace_id。</p>
+    <div class="flow">
+      <div class="flow-item">前端带 JWT 调用 <code>/api/v1/chat/stream</code></div>
+      <div class="flow-item">鉴权、参数校验、创建 trace_id</div>
+      <div class="flow-item">Redis 限流检查 + Token 额度预扣（Lua）</div>
+      <div class="flow-item">Agent Runtime 启动任务，按意图路由到工作流</div>
+      <div class="flow-item">RAG 检索、重排，按需调用竞品/渠道检索工具</div>
+      <div class="flow-item">LLM Gateway 流式生成（本地 Ollama / 外部 API）</div>
+      <div class="flow-item">SSE 返回 token、citation、tool 事件</div>
+      <div class="flow-item">按实际 usage 结算；写消息、流水、调用日志；返回 done</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>部署视图</h2>
+    <p class="desc">所有组件运行在一台 8GB 显存 / 16GB 内存的 Windows 笔记本上；模型、数据库与前端按资源分开放置。</p>
+    <div class="deploy-stack">
+      <div class="deploy-row r1">
+        <div class="deploy-box"><strong>浏览器 / Vue 前端</strong><small>Vite 开发服务器或构建产物</small></div>
+        <div class="deploy-box primary"><strong>FastAPI + Uvicorn</strong><small>REST / SSE / MCP 入口</small></div>
+      </div>
+      <div class="deploy-arrow">↓</div>
+      <div class="deploy-row r2">
+        <div class="deploy-box gpu"><strong>Ollama（GPU）</strong><small>Qwen3.5-9B Q4_K_M · 4B 兜底 · 上下文 4096 · 并发 1</small></div>
+        <div class="deploy-box docker"><strong>MySQL 8</strong><small>Docker Desktop · 内存 ≤1GB</small></div>
+        <div class="deploy-box docker"><strong>Redis 7</strong><small>Docker Desktop · 内存 ≤256MB</small></div>
+        <div class="deploy-box chain"><strong>Chroma 嵌入式</strong><small>应用进程内 · 本地目录</small></div>
+      </div>
+      <div class="deploy-arrow">↓</div>
+      <div class="deploy-row r1">
+        <div class="deploy-box"><strong>Embedding / Rerank（CPU）</strong><small>节省显存，随应用进程加载</small></div>
+        <div class="deploy-box"><strong>外部 API / 外部 MCP Client</strong><small>可选 · 对比实验与外部调用</small></div>
+      </div>
+    </div>
+    <p class="hint">FastAPI + Uvicorn 直接在 Windows 上运行，不需要 Linux 或 WSL2。Ollama 使用原生方式运行，MySQL/Redis 通过 Docker Desktop 提供。</p>
+  </section>
+
+  <section class="panel">
+    <h2>相对旧架构的 6 个关键改动</h2>
+    <p class="desc">保留 v1 的分层与数据闭环，但把核心从“知识库平台”改为“Agent 系统”。</p>
+    <div class="changes">
+      <div class="change"><span class="k">补齐核心</span>：新增 Agent Runtime、Skill Registry、Workflow Engine、Trace &amp; Eval。</div>
+      <div class="change"><span class="k">收缩范围</span>：不接真实支付、退款、发票、结算；去掉音乐场景与商业化接口。</div>
+      <div class="change"><span class="k">统一技术栈</span>：Python 单栈，FastAPI + SQLAlchemy + Chroma + Redis。</div>
+      <div class="change"><span class="k">明确数据事实</span>：MySQL 为权威数据源，Chroma 可重建，Redis 只做缓存/限流/预扣。</div>
+      <div class="change"><span class="k">补上证据</span>：评测集、检索/工具/模型日志、版本记录与部署对比实验。</div>
+      <div class="change"><span class="k">拆分视图</span>：逻辑架构、请求时序、部署视图分开画，离线流水线作为旁路。</div>
+    </div>
+  </section>
+
+  <footer>
+    配套文档：<a href="architecture.md">architecture.md</a> ·
+    <a href="scope.md">scope.md</a> ·
+    <a href="er.md">er.md</a> ·
+    <a href="api.md">api.md</a> ·
+    <a href="experiments.md">experiments.md</a>
+  </footer>
+</main>
+</body>
+</html>

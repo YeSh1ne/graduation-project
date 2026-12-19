@@ -1,0 +1,272 @@
+# 后端（FastAPI + Uvicorn）
+
+> 业务设计调整（2026-12-19）：按指导老师说明，后续“客户服务”改为商业信息、竞品/渠道分析与订阅推送；`competitor_search`、`channel_search`、订阅调度和第三方通知均尚未实现。当前代码及测试范围不因文档调整而变化。
+
+当前状态（2026-12-19）：已打通通用搜索兜底与 RAG 链路——每轮按问题类型与知识库置信度判断是否重新检索，需要时只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），抓取公开网页（普通抓取失败时可按配置用无头浏览器渲染，再失败用搜索摘要兜底）、清洗并入库，再限定新文档回查；同时提供同进程 MCP Streamable HTTP 服务。搜索层不调用搜索 API 或元搜索服务。种子知识库为 200 篇真实商业资讯（中国新闻网 100 篇、钛媒体 100 篇，入库 1803 个切片），已接入 JWT 注册/登录/me、会话与消息接口、最小登录聊天页；运行使用 SQLite（开发）+ 嵌入式 Chroma + Ollama，不依赖 MySQL/Redis/Docker。业务接口按 [../docs/api.md](../docs/api.md) 逐步实现。
+
+> 技术栈：FastAPI + Uvicorn，Windows 原生可运行，不需要 Linux/WSL2。
+
+## 目录结构
+
+```text
+backend/
+  app/
+    main.py              FastAPI 入口与中间件
+    core/                配置、安全、依赖
+    api/                 路由层（auth / chat / skills / workflows / account / admin）
+    services/            跨领域业务服务（账号、会话、额度、账本）
+    db/                  SQLAlchemy 模型、会话与数据库迁移
+    rag/                 采集、清洗、切片、向量化、检索、重排、搜索编排
+    search/              平台选择、百度/360 搜索引擎爬虫、引擎合并去重、公开网页抓取与正文提取
+    agent/               查询分类与后续 Agent Runtime
+    skills/              Skill Registry、manifests、业务适配器与执行审计
+    workflows/           工作流引擎与流程定义
+    mcp_server/          MCP Server 与 MCP Client
+    eval/                评测脚本、数据集与结果
+  tests/                 pytest 测试
+```
+
+## 本地启动
+
+需要 Python 3.11+（当前已在 Python 3.13.9 下验证）。Windows PowerShell：
+
+当前健康检查、JWT 会话和 RAG 核心不依赖 MySQL/Redis，无需先启动数据库或 Docker：
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+copy .env.example .env
+
+# 之后每次启动后端都必须用项目虚拟环境的解释器
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+> 不要直接运行全局的 `uvicorn app.main:app`。如果 `uvicorn` 来自 Anaconda 或其他全局 Python，`/health` 和登录可能正常，但聊天检索会因缺少 `chromadb` 等依赖返回 `50000`（后端日志中的实际异常是 `ModuleNotFoundError`）。如果已经用错解释器启动，请停止该进程，再用上面的 `.venv` 命令重启。
+
+访问 `http://127.0.0.1:8000/health`，应返回：
+
+```json
+{"status": "ok", "env": "dev"}
+```
+
+Swagger 文档：`http://127.0.0.1:8000/docs`。
+
+## 第一版 RAG 链路
+
+当前 `.env` 默认使用 SQLite（`sqlite:///./data/agent.db`），无需 MySQL/Redis。Embedding 默认使用已经缓存在本机的 `BAAI/bge-m3`（CPU，首次加载约数秒）。如果换机器或缓存缺失，请先准备模型文件，或把 `EMBEDDING_MODEL` 改成可访问的模型路径。
+
+1. 启动 Ollama 并确认模型存在：
+
+```powershell
+ollama list
+ollama pull qwen3.5:9b
+```
+
+2. 准备种子知识库（当前已入库 200 篇；重跑或换机器时执行）。当前主要数据入口已改为通用搜索兜底，下面的固定来源采集器作为种子数据和站点适配器保留：
+
+```powershell
+.\.venv\Scripts\python.exe -m app.rag.collectors --limit-per-source 100 --replace
+```
+
+`--replace` 只清理知识库的 documents、chunks 与 Chroma 向量，不会删除账号、会话和消息；运行前先停止后端，避免多个进程同时写 Chroma。采集与入库细节见下文“种子知识库：固定来源采集与入库”。`app/eval/datasets/sample_docs.jsonl` 是用于离线测试的虚构示例集，不要与真实知识库混用。
+
+3. 启动后端：
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+4. 另开一个 PowerShell 窗口测试流式对话，推荐直接用仓库里的测试脚本（内部用 httpx 发送标准 JSON，避免 PowerShell 对 JSON 双引号的转义问题）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\chat_stream_demo.py
+.\.venv\Scripts\python.exe scripts\chat_stream_demo.py --question "最近人工智能行业有哪些重要融资事件？" --scene BUSINESS_INFO
+```
+
+脚本默认使用 `demo / demo-password`：先调用登录接口，账号不存在时自动注册，再携带 JWT 请求流式对话。已有账号时可用 `--username`、`--password` 指定，已有未过期 Token 时可用 `--token <JWT>` 跳过登录。也可以先在 Swagger 的 `/auth/register` 注册、`/auth/login` 登录，然后点右上角 **Authorize** 填入 Token。
+
+如果一定要用 `curl.exe`，先把 JSON 写入文件再发送，避免 Windows PowerShell 5.1 把参数里的双引号拆掉：
+
+```powershell
+$loginBody = '{"username":"demo","password":"demo-password"}'
+$token = (Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/v1/auth/login" -ContentType "application/json" -Body $loginBody).data.access_token
+'{"scene":"BUSINESS_INFO","message":"最近人工智能行业有哪些重要融资事件？"}' |
+  Set-Content -Encoding utf8 .\request.json
+curl.exe -N -X POST "http://127.0.0.1:8000/api/v1/chat/stream" `
+  -H "Authorization: Bearer $token" `
+  -H "Content-Type: application/json" `
+  --data-binary "@request.json"
+```
+
+如果还没有 `demo` 账号，先向 `POST /api/v1/auth/register` 提交 `{"username":"demo","password":"demo-password"}`。
+
+如果看到 `json_invalid`、`Expecting property name enclosed in double quotes` 或 `loc: ["body", ...]`，表示**请求体本身不是合法 JSON**，不是后端接口异常。常见原因是使用了单引号、中文引号、末尾多逗号，或者 PowerShell 把 JSON 参数中的双引号拆掉了。Swagger 中可以直接使用下面的最小合法请求体：
+
+```json
+{"scene":"BUSINESS_INFO","message":"最近人工智能行业有哪些重要融资事件？"}
+```
+
+浏览器端打开 `http://127.0.0.1:8000/docs` 也可以调用 `/api/v1/chat/stream`，但需要先登录并点击 **Authorize** 填入 Bearer Token；Swagger 的流式页面不一定适合观察逐事件输出，调试时优先使用上面的脚本。
+
+当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，内置 `news_search`、`cs_faq`；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录。原 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；完整的 Agent 多步工具循环和额度/Redis 尚未启用。当前种子知识库由 200 篇真实资讯构成；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
+
+## 种子知识库：固定来源采集与入库
+
+当前种子知识库（2026-12-16；固定来源只用于种子批次，新的数据由通用搜索兜底按需抓取）：
+
+- 来源：中国新闻网财经滚动页 100 篇；钛媒体 100 篇（RSS 19 篇 + 页面正文 81 篇）。
+- 原始数据：`data/raw/real_news.jsonl` 共 200 篇、200 个唯一 URL、发布时间完整，正文 122–12,484 字符；原始快照保存在 `data/raw/news/chinanews`（100 个 `.shtml`）和 `data/raw/news/tmtpost`（81 个 `.html` + 1 个 RSS `.xml`）。
+- 入库结果：SQLite 中 200 个 documents、1803 个 chunks；Chroma collection `business_knowledge` count=1803。Embedding 使用 `BAAI/bge-m3`（CPU），切片 400 字、重叠 80 字。
+- 可复现命令：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m app.rag.collectors --limit-per-source 100 --replace
+```
+
+采集器只抓取公开页面，遵守 robots 协议中的 Disallow 规则（如钛媒体的 `/sns/`、`/wp-content/`、`/search` 等），默认请求间隔 0.35 秒；每次采集都会保留原始快照以便回溯。
+
+采集器和入库 CLI 退出时会调用 `close_chroma_client()`，后端 lifespan 也会在关闭时调用它，避免 Chroma HNSW 索引只写了一半。如果异常强制结束进程后出现 `Error loading hnsw index`，先备份并移走 `data/chroma` 下对应的 segment 目录，再重新启动后端（Chroma 会尝试从 WAL 重建）；必要时重新运行上面的采集命令。
+
+## 通用搜索兜底与 MCP（2026-12-17；抓取与平台适配更新 2026-12-18）
+
+检索链路现在是 **每轮按问题类型与知识库置信度决策**：
+
+1. 每轮先做查询分类。非商品问题对本地知识库做带阈值过滤和同来源去重的向量检索，最高相似度达到 `RAG_KB_STRONG_SCORE`（默认 0.66）才直接用知识库回答；低于阈值仍会重新搜索，不会因为上一轮有资料就沿用旧片段；
+2. 商品/电商问题不直接用旧知识库片段作答，强制重新检索；具体商品、价格、对比类问题由平台适配层选择京东、淘宝/天猫、拼多多，在平台域名内做 `site:` 限定检索，过滤店铺、评价、百科和广告页，只保留商品详情页 URL；平台没有结果时回退通用搜索；
+3. 商品发现/选购类问题（如“卖什么”“好卖”“哪个好用”）不做平台限定，直接走通用搜索；其他类别（商业资讯、公司研究、市场研究、客服、通用）也只使用百度/360 搜索引擎爬虫，不调用搜索 API 或元搜索服务；
+4. 对搜索结果抓取公开网页、提取正文与发布时间、保存原始快照、写入 `documents`/`chunks` 和 Chroma，再限定这批新文档做一次回查；平台商品页抓取失败但搜索摘要达到阈值时，按“搜索摘要”入库并在来源中标明；全程把 `kb_search`、`query_router`、`ecommerce_search`、`web_search`、`web_fetch`、`kb_refresh` 等调用摘要写入消息的 `tool_calls`；
+5. 平台检索只访问公开页面，不绕过登录、验证码或平台授权；拼多多在 360 公开索引中通常没有商品详情页结果，需要官方 API 或另行提供数据。
+
+搜索失败、360 返回“访问异常页面”或验证码页时会记录工具失败，并通过 Prompt 告知模型“检索暂时失败”；资料为空时不要回答“没有相关资料”，以免把搜索失败误报成没有数据。
+
+普通 HTTP 抓取只得到 JS 壳或正文不足时，若 `SEARCH_BROWSER_ENABLED=true`，后端用 Playwright 启动本机 Edge/Chrome（默认 `msedge`、移动端上下文、无头模式）访问最终公开 URL；浏览器结果复用 `parse_html` 抽取，仍失败才按上文摘要兜底。浏览器调用仍检查公开地址、robots.txt，并识别、拒绝登录页/验证码页/频控页；成功、空结果、异常分别记录 `renderer=browser`、`browser_empty`、`browser_error`。
+
+在 `backend/.env` 中配置：
+
+```dotenv
+RAG_KB_STRONG_SCORE=0.66
+SEARCH_ENABLED=true
+SEARCH_PROVIDER=crawl
+SEARCH_ENGINES=baidu,so360
+COMMERCE_SEARCH_ENGINES=baidu,so360
+SEARCH_FETCH_MAX_PAGES=3
+SEARCH_FETCH_DELAY_SECONDS=0.35
+SEARCH_FETCH_RESPECT_ROBOTS=true
+SEARCH_SNIPPET_FALLBACK=true
+SEARCH_SNIPPET_MIN_CHARS=40
+SEARCH_BROWSER_ENABLED=true
+SEARCH_BROWSER_CHANNEL=msedge
+SEARCH_BROWSER_TIMEOUT_SECONDS=30
+SEARCH_BROWSER_WAIT_MS=3000
+SEARCH_BROWSER_MAX_PAGES=2
+SEARCH_BROWSER_MOBILE=true
+ECOMMERCE_ENABLED=true
+ECOMMERCE_PLATFORMS=jd,taobao,pdd
+ECOMMERCE_RESULTS_PER_PLATFORM=3
+ECOMMERCE_MAX_RESULTS=9
+ECOMMERCE_QUERY_DELAY_SECONDS=0.5
+SEARCH_SNAPSHOT_DIR=./data/raw/search
+MCP_API_KEY=change-me-mcp-key
+MCP_RATE_LIMIT_PER_MINUTE=60
+MCP_AUDIT_LOG=./data/logs/mcp_audit.jsonl
+```
+
+当前本地 `.env` 默认 `SEARCH_PROVIDER=crawl`、`SEARCH_ENGINES=baidu,so360`、`COMMERCE_SEARCH_ENGINES=baidu,so360`，无需搜索 API Key。百度优先，百度报错、触发安全验证、无结果或链接无法解析时，搜索服务会继续尝试 360；两个引擎的结果按名次交错合并并按链接去重。
+
+百度适配位于 `app/search/baidu.py`，抓取公开 HTML 结果页，解析 `div.result`、标题、摘要、来源与相对发布时间，并对 `www.baidu.com/link?...` 发送低频请求以取得原网页地址；最多跟随 3 次跳转，不下载最终文章正文，不处理或绕过验证码。不要传非标准 `rn` 参数，否则百度可能只返回百科/聚合卡片；结果数量由本地 `limit` 截取。
+
+百度公开结果页的 robots 规则禁止通用爬虫，因此该模式是按用户选择加入的**实验性例外**，不代表合规或稳定性保证。2026-12-19 已用下面的命令真实返回 3 条百度结果；后续仍可能因页面变化、验证码或访问控制失效：
+
+```powershell
+.\.venv\Scripts\python.exe -m app.search.service "人工智能 融资" --engines baidu --per-engine 3
+```
+
+如只需 360，将两个引擎配置都改为 `so360` 并重启后端。
+
+搜索提供方已缩减为仅 `crawl`，引擎仅支持 `baidu` 和 `so360`。其它提供方名称会返回“不支持的搜索提供方”，不存在搜索 API 或元搜索配置入口。百度和 360 都可能触发验证码或访问异常，直接抓取电商结果页也可能只得到 JS/验证提示页；遇到这些情况会显式记录失败，不绕过访问控制。
+
+**电商平台适配（2026-12-18）**：`backend/app/search/platforms.py` 定义京东、淘宝/天猫、拼多多的域名、别名与商品 URL 规则。具体商品/价格类查询先选平台，再按 `site:` 限定域名检索并过滤；可用 `ECOMMERCE_PLATFORMS` 启用平台，用 `ECOMMERCE_RESULTS_PER_PLATFORM`、`ECOMMERCE_MAX_RESULTS` 控制结果数量，`ECOMMERCE_QUERY_DELAY_SECONDS` 控制平台查询间隔。商品发现/选购类查询（如“淘宝卖什么比较好卖”）会跳过平台 `site:` 限定直接走通用搜索，避免只保留商品详情页时删掉第三方选品文章；平台结果为空时回退通用搜索。京东、淘宝/天猫的商品详情页多为 JS 壳或反爬页面，普通 httpx 抓不到正文；抓取失败且摘要长度达到 `SEARCH_SNIPPET_MIN_CHARS`（默认 40）时，摘要会写入知识库，来源标记为“（搜索摘要）”，`tool_calls` 记录 `snippet_ingested` / `snippet_duplicate` / `snippet_ingest_error`。摘要不足不入库，不伪造正文。拼多多公开索引通常没有商品详情页，结果可能为 0；官方开放平台/联盟 API 需要开发者授权，暂未接入。
+
+**浏览器渲染回退（2026-12-18）**：普通 `httpx` 抓取返回空（JS 壳或正文不足）且 `SEARCH_BROWSER_ENABLED=true` 时，在摘要兜底之前调用 `backend/app/search/browser.py`，用 Playwright 启动本机 Edge/Chrome（默认无头、移动端上下文）渲染公开页面；每次搜索最多渲染 `SEARCH_BROWSER_MAX_PAGES` 页。渲染结果仍执行公开地址、robots 与登录/验证码/频控页检查，通过后复用 `parse_html` 抽取正文。实测京东移动商品页可取得约 760 字正文并入库；京东桌面页会跳频控页、淘宝/天猫商品页会跳登录页，仍按失败处理并回退摘要。浏览器依赖已写入 `requirements.txt`（`playwright`）；若本机没有 Edge/Chrome，可执行 `playwright install chromium` 安装内置 Chromium。测试环境（`backend/tests/conftest.py`）默认设置 `SEARCH_BROWSER_ENABLED=false`，避免单测启动真实浏览器。
+
+MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:8000/mcp`（Streamable HTTP），避免多个进程同时写嵌入式 Chroma。请求必须带 `X-API-Key: <MCP_API_KEY>` 或 `Authorization: Bearer <MCP_API_KEY>`；当前只支持单 Key，尚未实现多主体 scope 与 Key 哈希。已注册工具：
+
+| 工具 | 作用 |
+|---|---|
+| `kb_search` | 只查本地知识库，返回去重后的片段和相关度 |
+| `web_search` | 只调用百度/360 搜索引擎爬虫，返回公开网页结果，不抓取正文、不入库 |
+| `search_and_ingest` | 分类 → 搜索 → 抓取 → 入库 → 回查，返回新入库统计和证据片段 |
+| `kb_stats` | 返回文档、切片、集合与分类统计 |
+
+2026-12-17 已用 MCP 客户端验证 `tools/list`、`kb_stats`、`kb_search` 和 `web_search` 调用；缺失或错误 API Key 返回 401，缺少 Key 配置返回 503。当前 `MCP_API_KEY` 为本地开发值，交付前必须更换。
+
+## Skill Registry 与业务 Skill（2026-12-19）
+
+启动时自动加载 `app/skills/manifests/*.json`，并检查 `app.skills.<module>:<function>` 适配器是否可调用。当前内置：
+
+- `news_search`：复用百度/360 爬虫，默认只返回搜索结果，`ingest=true` 时执行搜索、抓取、入库与回查；
+- `cs_faq`：历史实验骨架，仅检索 `customer_service`、`faq`、`product_faq` 分类文档；根据指导老师的新业务口径，不再作为核心验收 Skill，FAQ 语料不再属于本期必做数据。
+
+`/api/v1/skills` 提供列表、详情、注册、启停、版本列表、版本回滚、调用与审计。USER 可查看和调用启用项，ADMIN 才能注册、启停、切换版本和查看调用记录。每次执行校验输入输出 JSON Schema，记录版本、用户、trace_id、耗时与 OK/ERROR/TIMEOUT 状态；重启加载内置清单不会重新启用管理员已停用的 Skill。
+
+新增 Skill 只需部署适配器并增加 manifest，不需要修改 Agent 核心。MCP 使用通用 `skill_list`、`skill_invoke` 暴露同一 Registry，而不是为每个版本重复写 MCP 注册代码。当前 REST/MCP 已可独立调用 Skill，但聊天尚未接入完整 Agent 多步工具循环。
+
+## 商业资讯工作流（2026-12-19）
+
+启动时自动注册 `app/workflows/definitions/business_news.json`。当前流程为：
+
+```text
+start
+→ retrieve（news_search，limit=3，ingest=true，max_retries=0）
+→ has_evidence（nodes.retrieve.result.count > 0）
+→ answer（非流式 LLM + RAG Prompt + 实际引用过滤）
+→ end
+
+无证据时：has_evidence → no_evidence，不调用模型。
+```
+
+`ingest=true` 是正式商业资讯流程的显式配置，会执行搜索、公开正文抓取、去重入库和回查；独立调用 `news_search` 时仍默认 `ingest=false`，用于只搜索预览。执行器支持 `start/skill/condition/llm/human/end`、定义连通性与循环校验、节点持久化、条件分支、按配置重试、失败状态和人工等待状态；`tool_calls` 可关联工作流 `run_id`。
+
+登录后运行：
+
+```http
+POST /api/v1/workflows/business_news/run
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{"message":"最近人工智能融资事件","conversation_id":null}
+```
+
+返回统一的 `data` 中包含 `run_id`、`workflow_version`、`status`、`state`、`trace_id` 和时间字段；`state` 保存每个节点的状态/输出，以及最终 `answer`、`citations`、`usage`、`errors`。使用 `GET /api/v1/workflow-runs/{run_id}` 查看单次运行，`GET /api/v1/workflow-runs?conversation_id=<id>` 查看当前用户关联记录。
+
+该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`；`conversation_id` 只关联运行记录，不自动创建聊天消息。完整 Agent 工具循环、第二条竞品分析工作流、订阅推送和真实百度/360 + Ollama 在线端到端验收尚未完成。
+
+## 运行测试
+
+```powershell
+pytest -q
+```
+
+当前后端 101 项测试通过（2026-12-19），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计，以及商业资讯工作流定义校验、证据分支、引用回答、失败持久化、配置重试、运行记录隔离和 REST 接口。新增工作流测试使用离线搜索与模型替身，不代表真实搜索/Ollama 在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试。
+
+## 外部服务（计划配置）
+
+- MySQL：`agent_platform` 库，字符集 `utf8mb4`；
+- Redis：本地 6379；
+- Chroma：嵌入式，目录由 `CHROMA_PATH` 指定；
+- Ollama：本地 `http://127.0.0.1:11434/v1`，默认 `qwen3.5:9b`（开发/兜底可用 `qwen3.5:4b`），模型名以 `.env` 为准；
+- Embedding：`BAAI/bge-m3`，CPU 运行；当前默认从本机 Hugging Face 缓存离线加载；
+- 通用搜索：仅百度/360 搜索引擎爬虫（`SEARCH_PROVIDER=crawl`、`SEARCH_ENGINES=baidu,so360`，无需搜索 Key），百度优先、360 兜底；
+- MCP：与后端同进程，统一入口 `/mcp`，使用 `MCP_API_KEY`；审计日志写入 `MCP_AUDIT_LOG`；
+- 模型拉取：`ollama pull qwen3.5:9b`，显存不足时 `ollama pull qwen3.5:4b`；
+- MySQL/Redis 使用 Docker Compose 时，为容器设置内存限制；本地模型不放进 Docker。
+
+## 编码约定
+
+- 路由层只做参数校验、鉴权与响应组装，业务逻辑放 `services` 或对应领域模块；
+- 模型调用统一经过 LLM Gateway，禁止在业务代码里直接拼接厂商 SDK 请求；
+- Skill 的 manifest 和输入输出 Schema 必须随实现一起维护；
+- 新增接口先更新 `docs/api.md`，再写实现；
+- 不在代码或日志中输出 `.env` 中的密钥。

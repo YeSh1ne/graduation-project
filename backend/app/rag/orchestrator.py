@@ -1,0 +1,659 @@
+"""知识库优先、搜索兜底的检索编排。
+
+流程：先查本地 Chroma 知识库；没有达到阈值的片段时，才调用查询分类、
+通用搜索（百度/360 搜索引擎爬虫）、公开网页抓取、清洗入库，
+再限定在新入库文档中回查。
+所有步骤都会记录为 tool_calls，便于 Agent 审计与论文复现。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from sqlalchemy import select
+
+from app.agent.query_router import QueryCategory, QueryPlan, classify_query
+from app.core.config import settings
+from app.db import SessionLocal
+from app.db.models import Document
+from app.rag.ingest import RawDocument, ingest_document
+from app.rag.retriever import RetrievedChunk, retrieve
+from app.rag.text import clean_text, sha256_text
+from app.search.base import SearchError, SearchNotConfigured, SearchResult
+from app.search.browser import fetch_rendered_page
+from app.search.crawler import fetch_page, save_snapshot
+from app.search.platforms import search_ecommerce_platforms
+from app.search.service import available_engines, result_dedupe_key, search_web
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class SearchOutcome:
+    chunks: list[RetrievedChunk] = field(default_factory=list)
+    mode: Literal["kb", "web", "none"] = "none"
+    category: str | None = None
+    search_query: str | None = None
+    engines: tuple[str, ...] = ()
+    platforms: tuple[str, ...] = ()
+    search_results: int = 0
+    fetched_pages: int = 0
+    ingested_documents: int = 0
+    errors: list[str] = field(default_factory=list)
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _document_id_by_url(url: str) -> int | None:
+    with SessionLocal() as db:
+        return db.scalar(select(Document.id).where(Document.source_url == url))
+
+
+def _document_id_by_hash(content_hash: str) -> int | None:
+    with SessionLocal() as db:
+        return db.scalar(
+            select(Document.id).where(Document.content_hash == content_hash)
+        )
+
+
+def _append_search_calls(
+    calls: list[dict[str, Any]],
+    question: str,
+    plan: QueryPlan,
+) -> None:
+    calls.append(
+        {
+            "tool": "query_router",
+            "query": question,
+            "category": plan.category.value,
+            "label": plan.label,
+            "search_query": plan.search_query,
+            "engines": list(plan.engines),
+            "platforms": list(plan.platforms),
+        }
+    )
+
+
+def _kb_is_sufficient(plan: QueryPlan, chunks: list[RetrievedChunk]) -> bool:
+    """知识库片段是否足够可信，可以直接回答而不再联网检索。"""
+    if not chunks:
+        return False
+    if plan.category is QueryCategory.PRODUCT_PRICE:
+        return False
+    return max(chunk.score for chunk in chunks) >= settings.rag_kb_strong_score
+
+
+def _save_search_snippet(
+    result: SearchResult,
+    plan: QueryPlan,
+    *,
+    calls: list[dict[str, Any]],
+    errors: list[str],
+) -> tuple[bool, int | None, int | None]:
+    """页面抓取失败时，把搜索结果摘要作为兜底文档入库。
+
+    返回 (是否尝试兜底, document_id, 新切片数)。摘要来自搜索结果，
+    因此来源标记会带“搜索摘要”，在页面上也能与完整正文区分。
+    """
+    snippet = clean_text(result.snippet)
+    if (
+        not settings.search_snippet_fallback
+        or len(snippet) < settings.search_snippet_min_chars
+    ):
+        return False, None, None
+
+    raw = RawDocument(
+        title=clean_text(result.title) or "未命名搜索结果",
+        content=snippet,
+        source=f"{result.source or result.platform or 'Web'}（搜索摘要）",
+        source_url=result.url,
+        publish_time=None,
+        category=plan.document_category,
+    )
+    try:
+        pieces = ingest_document(raw, default_category=plan.document_category)
+    except Exception as exc:  # noqa: BLE001 - 摘要兜底失败不影响其它结果
+        logger.warning("摘要入库失败 %s：%s", result.url, exc)
+        errors.append(f"摘要入库失败 {result.url}: {exc}")
+        calls.append(
+            {
+                "tool": "web_fetch",
+                "url": result.url,
+                "status": "snippet_ingest_error",
+                "error": str(exc),
+            }
+        )
+        return True, None, None
+
+    content_hash = sha256_text(snippet)
+    document_id = _document_id_by_hash(content_hash)
+    calls.append(
+        {
+            "tool": "web_fetch",
+            "url": result.url,
+            "status": (
+                "snippet_ingested" if pieces is not None else "snippet_duplicate"
+            ),
+            "document_id": document_id,
+            "chunks": pieces,
+            "platform": result.platform or None,
+        }
+    )
+    return True, document_id, pieces
+
+
+def _ingest_search_results(
+    question: str,
+    results: list[SearchResult],
+    plan: QueryPlan,
+    *,
+    top_k: int | None,
+    max_pages: int | None,
+    calls: list[dict[str, Any]],
+    errors: list[str],
+) -> tuple[list[RetrievedChunk], int, int, int]:
+    """抓取搜索结果并入库；返回 (回查片段, 抓取页数, 新入库数, 搜索命中数)."""
+    page_budget = (
+        settings.search_fetch_max_pages if max_pages is None else max_pages
+    )
+    page_budget = max(0, page_budget)
+    render_budget = (
+        max(0, settings.search_browser_max_pages)
+        if settings.search_fetch_enabled and settings.search_browser_enabled
+        else 0
+    )
+    fetched = 0
+    rendered = 0
+    ingested = 0
+    document_ids: list[int] = []
+    seen_urls: set[str] = set()
+
+    for result in results:
+        key = result_dedupe_key(result.url)
+        if not key or key in seen_urls:
+            continue
+        seen_urls.add(key)
+
+        existing_id = _document_id_by_url(result.url)
+        if existing_id is not None:
+            document_ids.append(existing_id)
+            calls.append(
+                {
+                    "tool": "web_fetch",
+                    "url": result.url,
+                    "status": "reused",
+                    "document_id": existing_id,
+                }
+            )
+            continue
+
+        if fetched >= page_budget:
+            break
+
+        fetched += 1
+        try:
+            page = fetch_page(result.url)
+        except Exception as exc:  # noqa: BLE001 - 单个网页失败不影响其它结果
+            logger.warning("抓取失败 %s：%s", result.url, exc)
+            errors.append(f"抓取失败 {result.url}: {exc}")
+            calls.append(
+                {
+                    "tool": "web_fetch",
+                    "url": result.url,
+                    "status": "error",
+                    "error": str(exc),
+                }
+            )
+            if settings.search_fetch_delay_seconds > 0:
+                time.sleep(settings.search_fetch_delay_seconds)
+            continue
+
+        browser_attempted = False
+        if page is None and rendered < render_budget:
+            rendered += 1
+            browser_attempted = True
+            try:
+                page = fetch_rendered_page(result.url)
+            except Exception as exc:  # noqa: BLE001 - 浏览器失败后继续摘要兜底
+                logger.warning("浏览器渲染失败 %s：%s", result.url, exc)
+                errors.append(f"浏览器渲染失败 {result.url}: {exc}")
+                calls.append(
+                    {
+                        "tool": "web_fetch",
+                        "url": result.url,
+                        "status": "browser_error",
+                        "error": str(exc),
+                    }
+                )
+            else:
+                if page is None:
+                    calls.append(
+                        {
+                            "tool": "web_fetch",
+                            "url": result.url,
+                            "status": "browser_empty",
+                        }
+                    )
+            if settings.search_fetch_delay_seconds > 0:
+                time.sleep(settings.search_fetch_delay_seconds)
+
+        if page is None:
+            used_snippet, document_id, pieces = _save_search_snippet(
+                result,
+                plan,
+                calls=calls,
+                errors=errors,
+            )
+            if used_snippet:
+                if document_id is not None:
+                    document_ids.append(document_id)
+                if pieces is not None:
+                    ingested += 1
+            else:
+                calls.append(
+                    {
+                        "tool": "web_fetch",
+                        "url": result.url,
+                        "status": "skipped",
+                    }
+                )
+            if settings.search_fetch_delay_seconds > 0:
+                time.sleep(settings.search_fetch_delay_seconds)
+            continue
+
+        renderer = "browser" if browser_attempted else "http"
+        snapshot_path: str | None = None
+        try:
+            snapshot_path = str(save_snapshot(page.url, page.raw_html))
+        except Exception as exc:  # noqa: BLE001 - 快照失败不影响正文入库
+            logger.warning("保存快照失败 %s：%s", page.url, exc)
+
+        raw = RawDocument(
+            title=page.title,
+            content=page.content,
+            source=page.source or result.source or "Web",
+            source_url=page.url,
+            publish_time=page.publish_time,
+            category=plan.document_category,
+        )
+        try:
+            pieces = ingest_document(
+                raw, default_category=plan.document_category
+            )
+        except Exception as exc:  # noqa: BLE001 - 单篇入库失败不拖垮整轮检索
+            logger.warning("入库失败 %s：%s", page.url, exc)
+            errors.append(f"入库失败 {page.url}: {exc}")
+            calls.append(
+                {
+                    "tool": "web_fetch",
+                    "url": page.url,
+                    "status": "ingest_error",
+                    "error": str(exc),
+                    "renderer": renderer,
+                }
+            )
+            if settings.search_fetch_delay_seconds > 0:
+                time.sleep(settings.search_fetch_delay_seconds)
+            continue
+
+        content_hash = sha256_text(clean_text(page.content))
+        document_id = _document_id_by_hash(content_hash)
+        if document_id is not None:
+            document_ids.append(document_id)
+        if pieces is not None:
+            ingested += 1
+
+        calls.append(
+            {
+                "tool": "web_fetch",
+                "url": page.url,
+                "status": "ingested" if pieces is not None else "duplicate",
+                "document_id": document_id,
+                "chunks": pieces,
+                "snapshot": snapshot_path,
+                "renderer": renderer,
+            }
+        )
+        if settings.search_fetch_delay_seconds > 0:
+            time.sleep(settings.search_fetch_delay_seconds)
+
+    unique_ids = sorted(set(document_ids))
+    if not unique_ids:
+        return [], fetched, ingested, len(results)
+
+    chunks = retrieve(
+        question,
+        top_k=top_k,
+        min_score=0.0,
+        document_ids=unique_ids,
+    )
+    calls.append(
+        {
+            "tool": "kb_refresh",
+            "document_ids": unique_ids,
+            "hits": len(chunks),
+        }
+    )
+    return chunks, fetched, ingested, len(results)
+
+
+def search_and_ingest(
+    question: str,
+    *,
+    plan: QueryPlan | None = None,
+    top_k: int | None = None,
+    max_pages: int | None = None,
+) -> SearchOutcome:
+    """执行“分类 → 搜索 → 抓取 → 入库 → 新文档回查”，不做 KB 预检。"""
+    query = " ".join(question.split()).strip()
+    if not query:
+        return SearchOutcome(mode="none", errors=["查询不能为空"])
+
+    calls: list[dict[str, Any]] = []
+    errors: list[str] = []
+    error_plan = plan
+    if not settings.search_enabled:
+        calls.append({"tool": "web_search", "status": "disabled"})
+        return SearchOutcome(
+            mode="none",
+            errors=["SEARCH_ENABLED=false"],
+            tool_calls=calls,
+        )
+
+    if error_plan is None:
+        try:
+            error_plan = classify_query(query)
+        except ValueError as exc:
+            return SearchOutcome(mode="none", errors=[str(exc)], tool_calls=calls)
+    plan = error_plan
+    _append_search_calls(calls, query, plan)
+
+    platforms = plan.platforms
+    results: list[SearchResult] = []
+    if platforms:
+        try:
+            ecommerce = search_ecommerce_platforms(
+                plan.search_query,
+                platforms=plan.platforms,
+                engines=plan.engines,
+            )
+        except SearchNotConfigured as exc:
+            calls.append(
+                {
+                    "tool": "ecommerce_search",
+                    "query": plan.search_query,
+                    "engines": list(plan.engines),
+                    "platforms": list(platforms),
+                    "status": "not_configured",
+                    "error": str(exc),
+                }
+            )
+            return SearchOutcome(
+                mode="none",
+                category=plan.category.value,
+                search_query=plan.search_query,
+                engines=plan.engines,
+                platforms=platforms,
+                errors=[str(exc)],
+                tool_calls=calls,
+            )
+        except SearchError as exc:
+            calls.append(
+                {
+                    "tool": "ecommerce_search",
+                    "query": plan.search_query,
+                    "engines": list(plan.engines),
+                    "platforms": list(platforms),
+                    "status": "error",
+                    "error": str(exc),
+                }
+            )
+            errors.append(str(exc))
+        else:
+            calls.extend(ecommerce.tool_calls)
+            errors.extend(ecommerce.errors)
+            results = ecommerce.results
+            platforms = ecommerce.platforms
+
+        if not results:
+            generic_engines = available_engines("general")
+            try:
+                results = search_web(
+                    query,
+                    category="general",
+                    engines=generic_engines,
+                )
+            except SearchNotConfigured as exc:
+                calls.append(
+                    {
+                        "tool": "web_search",
+                        "query": query,
+                        "engines": list(generic_engines),
+                        "platforms": list(platforms),
+                        "status": "not_configured",
+                        "fallback": True,
+                        "error": str(exc),
+                    }
+                )
+                return SearchOutcome(
+                    mode="none",
+                    category=plan.category.value,
+                    search_query=plan.search_query,
+                    engines=plan.engines,
+                    platforms=platforms,
+                    errors=[*errors, str(exc)],
+                    tool_calls=calls,
+                )
+            except SearchError as exc:
+                calls.append(
+                    {
+                        "tool": "web_search",
+                        "query": query,
+                        "engines": list(generic_engines),
+                        "platforms": list(platforms),
+                        "status": "error",
+                        "fallback": True,
+                        "error": str(exc),
+                    }
+                )
+                return SearchOutcome(
+                    mode="none",
+                    category=plan.category.value,
+                    search_query=plan.search_query,
+                    engines=plan.engines,
+                    platforms=platforms,
+                    errors=[*errors, str(exc)],
+                    tool_calls=calls,
+                )
+            calls.append(
+                {
+                    "tool": "web_search",
+                    "query": query,
+                    "engines": list(generic_engines),
+                    "platforms": list(platforms),
+                    "status": "ok",
+                    "results": len(results),
+                    "fallback": True,
+                }
+            )
+    else:
+        try:
+            results = search_web(
+                plan.search_query,
+                category=plan.category.value,
+                engines=plan.engines,
+            )
+        except SearchNotConfigured as exc:
+            calls.append(
+                {
+                    "tool": "web_search",
+                    "query": plan.search_query,
+                    "engines": list(plan.engines),
+                    "platforms": list(platforms),
+                    "status": "not_configured",
+                    "error": str(exc),
+                }
+            )
+            return SearchOutcome(
+                mode="none",
+                category=plan.category.value,
+                search_query=plan.search_query,
+                engines=plan.engines,
+                platforms=platforms,
+                errors=[str(exc)],
+                tool_calls=calls,
+            )
+        except SearchError as exc:
+            calls.append(
+                {
+                    "tool": "web_search",
+                    "query": plan.search_query,
+                    "engines": list(plan.engines),
+                    "platforms": list(platforms),
+                    "status": "error",
+                    "error": str(exc),
+                }
+            )
+            return SearchOutcome(
+                mode="none",
+                category=plan.category.value,
+                search_query=plan.search_query,
+                engines=plan.engines,
+                platforms=platforms,
+                errors=[str(exc)],
+                tool_calls=calls,
+            )
+        calls.append(
+            {
+                "tool": "web_search",
+                "query": plan.search_query,
+                "engines": list(plan.engines),
+                "platforms": list(platforms),
+                "status": "ok",
+                "results": len(results),
+            }
+        )
+    if not results:
+        return SearchOutcome(
+            mode="none",
+            category=plan.category.value,
+            search_query=plan.search_query,
+            engines=plan.engines,
+            platforms=platforms,
+            search_results=0,
+            errors=errors,
+            tool_calls=calls,
+        )
+
+    if not settings.search_fetch_enabled:
+        calls.append({"tool": "web_fetch", "status": "disabled"})
+        return SearchOutcome(
+            mode="none",
+            category=plan.category.value,
+            search_query=plan.search_query,
+            engines=plan.engines,
+            platforms=platforms,
+            search_results=len(results),
+            errors=[*errors, "SEARCH_FETCH_ENABLED=false"],
+            tool_calls=calls,
+        )
+
+    try:
+        chunks, fetched, ingested, search_results = _ingest_search_results(
+            query,
+            results,
+            plan,
+            top_k=top_k,
+            max_pages=max_pages,
+            calls=calls,
+            errors=errors,
+        )
+    except Exception as exc:  # noqa: BLE001 - 编排失败不能让聊天接口崩溃
+        logger.exception("搜索结果抓取/入库失败")
+        errors.append(str(exc))
+        chunks, fetched, ingested, search_results = [], 0, 0, len(results)
+
+    return SearchOutcome(
+        chunks=chunks,
+        mode="web" if chunks else "none",
+        category=plan.category.value,
+        search_query=plan.search_query,
+        engines=plan.engines,
+        platforms=platforms,
+        search_results=search_results,
+        fetched_pages=fetched,
+        ingested_documents=ingested,
+        errors=errors,
+        tool_calls=calls,
+    )
+
+
+def retrieve_with_fallback(
+    question: str,
+    *,
+    top_k: int | None = None,
+) -> SearchOutcome:
+    """按问题类型与知识库置信度决定直接回答还是重新联网检索。"""
+    query = " ".join(question.split()).strip()
+    if not query:
+        return SearchOutcome(mode="none", errors=["查询不能为空"])
+
+    try:
+        preliminary_plan = classify_query(query)
+    except ValueError as exc:
+        return SearchOutcome(mode="none", errors=[str(exc)])
+
+    if preliminary_plan.category is QueryCategory.PRODUCT_PRICE:
+        chunks: list[RetrievedChunk] = []
+        calls: list[dict[str, Any]] = [
+            {
+                "tool": "kb_search",
+                "query": query,
+                "hits": 0,
+                "status": "skipped",
+                "reason": "product_price_requires_fresh_search",
+            }
+        ]
+    else:
+        chunks = retrieve(query, top_k=top_k)
+        calls = [{"tool": "kb_search", "query": query, "hits": len(chunks)}]
+        if chunks and _kb_is_sufficient(preliminary_plan, chunks):
+            return SearchOutcome(chunks=chunks, mode="kb", tool_calls=calls)
+        if chunks:
+            calls[0]["decision"] = "low_confidence_refresh"
+
+    if not settings.search_enabled:
+        calls.append({"tool": "web_search", "status": "disabled"})
+        return SearchOutcome(
+            mode="none",
+            errors=["SEARCH_ENABLED=false"],
+            tool_calls=calls,
+        )
+
+    web = search_and_ingest(query, top_k=top_k)
+    web.tool_calls = calls + web.tool_calls
+    return web
+
+
+def index_new_document(
+    *,
+    url: str,
+    title: str,
+    content: str,
+    source: str,
+    publish_time=None,
+    category: str | None = None,
+) -> int | None:
+    """手工/Agent 工具使用：把一篇内容加入知识库并返回文档 ID。"""
+    raw = RawDocument(
+        title=title,
+        content=content,
+        source=source,
+        source_url=url,
+        publish_time=publish_time,
+        category=category,
+    )
+    ingest_document(raw, default_category=category)
+    return _document_id_by_hash(sha256_text(clean_text(content)))

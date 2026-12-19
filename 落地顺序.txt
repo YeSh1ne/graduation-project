@@ -1,0 +1,15 @@
+Java Spring Boot + MyBatis + MySQL：先把用户、会话、订单、Token 流水 CRUD 和 API 跑通。
+
+Redis + JWT + 限流：把鉴权、额度预扣、429 限流做出来。
+
+Python 爬虫基础：requests + BeautifulSoup/lxml + 入库；再学 Playwright 处理动态页。
+
+大模型 API 调用：关键词/摘要 JSON 输出、校验、重试。
+
+Embedding + 向量数据库：切 chunk、生成向量、写入、按 top_k 检索、metadata 过滤。
+
+RAG 编排：Java 侧检索→Prompt→LLM→流式返回→引用溯源。
+
+混合检索与重排序：BM25/关键词 + 向量召回 + rerank。
+
+监控、对账、灰度、补偿：把工程化补齐

@@ -1,0 +1,499 @@
+# 系统架构 v2
+
+> 版本：v2.6　日期：2026-12-19  
+> 业务口径：任务书中的“客户服务”按指导老师说明解释为商业信息、竞品/渠道分析与订阅推送，不是传统售后客服  
+> 对应范围：[scope.md](scope.md)  
+> 可视化版本：[architecture-v2.html](architecture-v2.html)  
+> 原 v1 架构图：[architecture.html](</E:/桌面/毕业设计/architecture.html>)
+
+## 1. 设计目标与原则
+
+1. **核心是 Agent，不是知识库页面**：系统必须能完成「识别意图 → 选择 Skill/工作流 → 调用工具与检索 → 带引用回答」的闭环。
+2. **Skill 可扩展**：Skill 由 manifest、实现、权限和评测用例组成，新增 Skill 不修改 Agent 核心代码。
+3. **工作流可配置**：工作流定义与执行引擎分离，执行状态持久化，支持重试、分支和人工转接。
+4. **MCP 是统一工具接口**：Agent 内部与外部客户端使用同一套工具描述、鉴权、限流和审计机制。
+5. **本地优先、云端兜底**：本地 Ollama（Qwen3.5-9B，必要时 4B）完成部署与质量实验，外部 API（如 Qwen3.8-Flash/Max）用于对比、评审和降级。
+6. **可评测**：每次调用可追踪 `trace_id`，记录模型、Prompt、检索结果、工具调用和 Token 消耗。
+7. **视图分离**：逻辑分层、请求时序和部署视图分别成图，不在一张图上混画在线请求、离线流水线和支撑系统。
+
+## 2. 逻辑架构
+
+```mermaid
+flowchart TB
+    subgraph ACCESS["① 接入层"]
+        WEB["Web 对话页"]
+        ADMIN["管理后台"]
+        MCP_CLIENT["外部 MCP Client"]
+    end
+
+    subgraph APP["② 应用层"]
+        AUTH["认证 / 会话 / 消息"]
+        QUOTA["限流 / 额度预扣与结算"]
+        LEDGER["Token 账本 / 模拟充值"]
+        SUBSCRIBE["商业订阅 / 投递配置"]
+        SCHEDULE["定时调度 / 增量游标"]
+    end
+
+    subgraph AGENT["③ Agent 编排层（核心）"]
+        RUNTIME["Agent Runtime<br/>意图路由 · 工具循环 · 记忆 · 护栏"]
+        REGISTRY["Skill Registry<br/>manifest · 版本 · 权限 · 启停"]
+        WORKFLOW["Workflow Engine<br/>状态机 / DAG · 重试 · 人工节点"]
+        TRACE["Trace & Eval<br/>trace_id · 检索日志 · 工具日志"]
+    end
+
+    subgraph CAP["④ 能力层"]
+        RAG["RAG<br/>BM25 + 向量 → RRF → 重排 → 引用"]
+        SEARCH["通用搜索<br/>仅百度/360 搜索引擎爬虫"]
+        GATEWAY["LLM Gateway<br/>本地 Ollama + 外部 API"]
+        MODEL["本地 Ollama / 外部模型"]
+        EMBED["Embedding / Rerank（CPU）"]
+        MCP_SERVER["MCP Server / Client"]
+        TOOLS["业务工具<br/>资讯检索 · 竞品检索 · 渠道检索"]
+        NOTIFY["第三方通知<br/>飞书 / 钉钉 / 企业微信"]
+    end
+
+    subgraph STORAGE["⑤ 数据层"]
+        MYSQL[("MySQL 8<br/>业务 · 账本 · 元数据")]
+        CHROMA[("Chroma<br/>chunk 向量")]
+        REDIS[("Redis<br/>缓存 · 限流 · 预扣")]
+        FILES["本地文件<br/>原始快照 · 导出"]
+    end
+
+    subgraph OFFLINE["⑥ 数据流水线（种子离线 + 搜索按需）"]
+        COLLECT["搜索/采集"] --> RAW["原始快照"] --> CLEAN["清洗去重"] --> CHUNK["切片"] --> VECTORIZE["向量化"] --> INDEX["增量索引"]
+    end
+
+    subgraph CROSS["⑦ 横切能力"]
+        SEC["鉴权 / 安全"]
+        OBS["日志 / 监控"]
+        EVAL["评测"]
+        OPS["Docker / 部署"]
+    end
+
+    WEB --> AUTH
+    ADMIN --> AUTH
+    WEB --> SUBSCRIBE
+    SUBSCRIBE --> SCHEDULE
+    SCHEDULE --> WORKFLOW
+    AUTH --> QUOTA
+    AUTH --> LEDGER
+    QUOTA --> LEDGER
+    QUOTA --> RUNTIME
+    RUNTIME --> REGISTRY
+    RUNTIME --> WORKFLOW
+    RUNTIME --> TRACE
+    WORKFLOW --> RAG
+    WORKFLOW --> MCP_SERVER
+    WORKFLOW --> GATEWAY
+    WORKFLOW --> NOTIFY
+    RAG --> EMBED
+    RAG --> CHROMA
+    RAG --> MYSQL
+    RAG -.-> SEARCH
+    SEARCH -.-> COLLECT
+    MCP_CLIENT --> MCP_SERVER
+    MCP_SERVER --> TOOLS
+    MCP_SERVER -.-> SEARCH
+    MCP_SERVER -.-> REGISTRY
+    TOOLS --> MYSQL
+    TOOLS --> REDIS
+    GATEWAY --> MODEL
+    GATEWAY --> MYSQL
+    TRACE --> MYSQL
+    INDEX --> CHROMA
+    INDEX --> MYSQL
+    RAW --> FILES
+```
+
+### 层次说明
+
+| 层次 | 职责 | 不负责 |
+|---|---|---|
+| 接入层 | 用户、管理端、外部 MCP 客户端入口 | 业务规则、模型调用 |
+| 应用层 | 登录、会话、消息、商业订阅、投递配置、额度与账本 | RAG、Prompt、分析与通知工具编排 |
+| Agent 编排层 | 意图路由、Skill 选择、工作流执行、工具循环、追踪 | 具体检索算法、支付渠道 |
+| 能力层 | RAG、通用搜索、模型网关、Embedding/重排、MCP、业务工具 | 用户权限的最终判定 |
+| 数据层 | MySQL、Chroma、Redis、本地文件 | 业务逻辑 |
+| 数据流水线 | 搜索/采集、清洗、切片、向量化、索引 | 在线对话生成 |
+| 横切能力 | 安全、日志监控、评测、部署 | 业务功能 |
+
+## 3. 核心请求时序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as 用户
+    participant FE as Web 前端
+    participant API as FastAPI
+    participant Redis as Redis
+    participant Agent as Agent Runtime
+    participant WF as Workflow Engine
+    participant RAG as RAG
+    participant VDB as Chroma
+    participant Tools as MCP / 业务工具
+    participant LLM as LLM Gateway
+    participant DB as MySQL
+
+    User->>FE: 输入问题并选择场景
+    FE->>API: POST /api/v1/chat/stream（JWT）
+    API->>API: 鉴权、参数校验、生成 trace_id
+    API->>Redis: 限流检查 + 额度预扣（Lua）
+    Redis-->>API: 通过 / 429
+    API->>Agent: 启动任务
+    Agent->>WF: 按意图路由选择工作流
+    WF->>RAG: 检索（query + filters）
+    RAG->>VDB: 向量检索 top 20
+    RAG->>RAG: BM25 召回 + RRF + 重排
+    RAG-->>WF: chunks + scores + citations
+    WF->>Tools: 按需调用工具（如 competitor_search）
+    Tools-->>WF: 工具结果
+    WF->>LLM: 组装 Prompt 与工具定义
+    LLM-->>WF: 流式 token + usage
+    WF-->>API: 事件流（token / citation / tool）
+    API-->>FE: SSE
+    API->>Redis: 结算实际额度，失败时回滚预扣
+    API->>DB: 写消息、Token 流水、调用日志
+    API-->>FE: done + trace_id
+```
+
+失败处理：
+
+- 限流或额度不足：在进入模型前返回 429，不创建消息。
+- 检索或工具失败：降级回答并记录错误；工具失败不直接导致整个请求失败。
+- 模型失败：记录错误，释放预扣，返回 `error` 事件。
+- 连接断开：已生成部分按实际 usage 结算；未返回部分回滚预扣。
+
+## 4. 部署视图
+
+```mermaid
+flowchart LR
+    subgraph WIN["Windows 笔记本（RTX 4060 Laptop 8GB / 16GB RAM）"]
+        BROWSER["浏览器 / Vue 前端"]
+        BACKEND["FastAPI + Uvicorn"]
+        OLLAMA["Ollama<br/>Qwen3.5-9B Q4_K_M · 4B 兜底<br/>上下文 4096 · 并发 1"]
+        CHROMA["Chroma 嵌入式"]
+        subgraph DOCKER["Docker Desktop（MySQL / Redis，内存限额）"]
+            MYSQL["MySQL 8（≤1GB）"]
+            REDIS["Redis 7（≤256MB）"]
+        end
+        FILES["本地文件 / data"]
+    end
+    EXT_API["外部 LLM API（可选）"]
+    EXT_MCP["外部 MCP Client"]
+
+    BROWSER --> BACKEND
+    BACKEND --> OLLAMA
+    BACKEND --> MYSQL
+    BACKEND --> REDIS
+    BACKEND --> CHROMA
+    BACKEND --> FILES
+    BACKEND -.-> EXT_API
+    EXT_MCP --> BACKEND
+```
+
+部署原则：
+
+- FastAPI + Uvicorn 直接在 Windows 上运行，无需 Linux 或 WSL2。
+- 大模型用原生 Ollama 运行，不放进 Docker。
+- Embedding 与重排默认在 CPU 上运行，把 8GB 显存留给 9B 模型（必要时降级 4B）。
+- Chroma 使用嵌入式 `PersistentClient`，不单独启服务；不引入 Elasticsearch、Milvus 或 Kubernetes。
+- MySQL、Redis 用 Docker Compose（Windows 上可用 Docker Desktop），设置内存限制；16GB 内存下避免同时开多个重型应用。
+- 并发与压测实验使用 Qwen3.5-4B 或外部 API；本地 9B 只测单请求质量、速度和部署占用。
+
+## 5. 核心组件设计
+
+### 5.1 Agent Runtime
+
+一次 Agent 任务的基本循环：
+
+1. 接收问题、历史消息、场景、用户身份与权限；
+2. 意图路由：选择工作流，或直接选择 Skill；
+3. 调用检索/工具，收集观察结果；
+4. 把系统提示、历史、检索片段、工具结果交给 LLM；
+5. 校验输出和引用，必要时继续下一轮工具调用；
+6. 达到最大轮数、超时或异常时终止并降级。
+
+护栏：
+
+- 最大工具轮数：默认 6 轮；
+- 单工具超时与整体超时；
+- 同一工具同参数不重复调用；
+- 工具参数先做 JSON Schema 校验；
+- 本地 9B 用应用层信号量限制并发为 1；
+- 记录每次工具调用、检索结果、模型消耗与 trace_id。
+
+### 5.2 Skill Registry
+
+Skill 不是单个 Prompt，而是一个可注册、可版本化、可评测的能力单元。
+
+```yaml
+id: competitor_search
+name: 竞品公开信息检索
+version: 1.0.0
+description: 按竞品实体、时间范围和分析维度检索公开证据，不直接生成最终报告。
+entry: app.skills.competitor_search:run
+input_schema:
+  type: object
+  properties:
+    competitors: { type: array, items: { type: string } }
+    time_range: { type: string }
+    dimensions: { type: array, items: { type: string } }
+    limit: { type: integer }
+  required: [competitors]
+output_schema:
+  type: object
+  properties:
+    count: { type: integer }
+    results: { type: array }
+    errors: { type: array }
+permissions: [business:competitor:read]
+data_scope: public       # 只检索公开资料；用户身份用于审计
+timeout_seconds: 30
+enabled: true
+```
+
+生命周期：
+
+`注册 -> 校验 manifest -> 启停 -> 版本切换 -> 暴露为工具 -> 调用 -> 审计 -> 下架/回滚`
+
+规则：
+
+- manifest 与实现必须同时提供输入输出 Schema、权限、超时、示例与至少一个测试用例；
+- Registry 启动或运行时可重新加载，新增 Skill 不需要修改 Runtime 代码；
+- Skill 可以作为内部能力直接调用，也可以自动映射为 MCP 工具；
+- Skill 版本和当前启用版本写入 MySQL，调用记录关联版本。
+
+当前实现（2026-12-19 第一版）：开发环境使用与 ER 同构的 SQLite 表；启动加载 `app/skills/manifests/*.json`，代码中已有 `news_search` 和历史实验骨架 `cs_faq`。`cs_faq` 不再属于新核心口径，`competitor_search`、`channel_search`、`subscription_manage`、`notification_push` 均为设计目标、尚未实现。`backend/app/skills/registry.py` 负责版本、权限、JSON Schema、超时和 `tool_calls` 审计；REST 与 MCP 共用该执行器。只读 Skill 使用线程池执行超时，超时返回后底层线程无法强制终止，因此后续订阅修改、第三方推送等写操作必须增加幂等约束和状态回查，不能把超时直接当作未执行。管理员停用状态跨重启保留。
+
+### 5.3 Workflow Engine
+
+工作流定义与执行分离，定义存 `workflows` / `workflow_versions`，执行状态存 `workflow_runs.state`。
+
+首版节点类型：
+
+| 节点 | 说明 |
+|---|---|
+| `start` | 入口 |
+| `llm` | 模型生成或分类 |
+| `skill` | 调用已注册 Skill |
+| `condition` | 条件分支 |
+| `human` | 人工转接/等待处理 |
+| `end` | 结束 |
+
+执行规则：
+
+- 每次执行生成 `run_id`，状态持久化；
+- 节点失败按配置重试，超过次数进入失败或降级分支；
+- `human` 节点保存等待状态，返回给前端，后续可恢复；
+- 记录节点输入输出、耗时和错误。
+
+当前实现（2026-12-19 第一版）：
+
+- 定义契约位于 `backend/app/workflows/definition.py`，启动时从 `backend/app/workflows/definitions/*.json` 注册；`backend/app/workflows/registry.py` 管理版本和查询，`engine.py` 逐节点执行并保存状态。
+- 已支持 `start/skill/condition/llm/human/end`、连通性/循环/节点引用校验、`${...}` 参数解析、条件运算、按节点 `max_retries` 重试、失败状态和人工等待状态；每次 Skill 审计关联 `run_id`。
+- `human` 当前能持久化 `WAITING_HUMAN`，但尚未提供恢复执行接口；`CANCELLED` 是保留状态，尚未提供取消接口。
+- `business_news` 已落地：`start → retrieve(news_search, limit=3, ingest=true) → has_evidence → answer → end`，无证据时进入 `no_evidence`。LLM 节点使用非流式 `complete_chat()`，只保留正文实际引用的来源。
+- 独立 REST 运行接口返回并持久化真实 `run_id`；原 `/chat/stream` 未改动，仍使用原 RAG 编排，`run_id=null`。`conversation_id` 仅关联运行记录，不自动创建会话消息。
+
+业务工作流状态：
+
+1. **商业资讯检索与问答 `business_news`**：第一版已完成离线验证，真实搜索/Ollama 在线验收待做；问题改写、混合检索、重排和追问仍属后续增强；
+2. **竞品分析 `competitor_analysis`（下一条核心流程，未实现）**：确认竞品实体与时间范围 → `competitor_search` 分实体检索 → 去重入库 → 按产品/价格/融资/渠道/市场动作构建证据矩阵 → 生成带引用对比 → 标注缺失信息与推断；
+3. **渠道分析 `channel_analysis`（目标流程，未实现）**：确认渠道与分析维度 → `channel_search` 检索公开规则、费用、用户触达和趋势证据 → 分渠道对比 → 生成带引用报告；
+4. **订阅分析与推送 `subscription_digest`（目标流程，未实现）**：读取订阅 → 按上次成功游标获取增量资料 → 去重 → 调用资讯/竞品/渠道工作流 → 生成摘要 → 第三方投递 → 保存运行与投递状态。
+
+### 5.4 商业订阅、定时调度与第三方通知（设计目标，未实现）
+
+#### 5.4.1 用户侧使用方式
+
+用户可以提出“每周一 9 点跟踪 A、B 两家竞品并推送到飞书”，系统将其转换为可确认的订阅配置，而不是只在大模型对话里口头答应。最小配置包括：
+
+- `name`：订阅名称；
+- `topic_type`：`NEWS`、`COMPETITOR`、`CHANNEL`；
+- `query_config`：主题、竞品实体、渠道、分析维度、时间窗口和结果数量；
+- `schedule_type`、`schedule_expr`、`timezone`：间隔或 cron，默认时区 `Asia/Shanghai`；
+- `delivery_target`：目标平台及 Webhook/签名密钥引用；
+- `enabled`、`next_run_at`、`last_success_at`：启停和调度状态。
+
+订阅创建、修改、启停和立即执行均校验当前用户所有权。报告只能发送到用户明确配置的地址，模型不能自行新增接收人或修改推送目标。
+
+#### 5.4.2 调度与幂等
+
+建议采用 **APScheduler 应用内调度 + 关系库业务记录**，与 Python 单栈和单实例部署一致；调度器只负责触发，分析逻辑仍由 Workflow Engine 执行：
+
+```text
+到点扫描/触发 subscriptions
+→ 创建 subscription_run（subscription_id + scheduled_at 唯一）
+→ 获取该订阅执行租约，单订阅不并发
+→ 创建 workflow_run 并执行对应分析流程
+→ 生成 deliveries（subscription_run_id + channel + idempotency_key 唯一）
+→ 推送成功后才推进 last_success_at / 去重游标
+→ 失败记录原因，按上限退避重试
+```
+
+- 应用重启后从数据库恢复订阅和下次运行时间，不能只把任务放在内存里；
+- 单订阅 `max_instances=1`，错过多次运行时默认只补最近一次，避免重启后集中轰炸；
+- `subscription_id + scheduled_at` 防止调度重复，投递幂等键防止第三方重试造成重复消息；
+- 搜索、分析、投递分别记录状态。分析成功但推送失败时只重试投递，不重复抓取和生成；
+- 首期不承诺多实例分布式调度，部署文档必须禁止多个后端进程同时运行同一调度器。
+
+#### 5.4.3 第三方消息适配
+
+定义统一 `NotificationChannel.send()` 接口，首版实现飞书、钉钉、企业微信中的一种机器人 Webhook，其他平台实现同一接口即可扩展。搜索仍只使用百度/360 爬虫；这里的 Webhook 仅用于消息投递，不属于搜索 API。
+
+推送内容以纯文本摘要为最低兼容格式：订阅名称、数据时间范围、3～5 条关键结论、实际来源链接、生成时间和 `run_id`。富文本卡片属于增强项。Webhook 与签名密钥加密保存或放入服务端安全配置，前端只显示掩码，日志不得记录完整地址或密钥；第三方返回、重试次数和投递时间写入 `deliveries`。
+
+### 5.5 RAG 与检索
+
+种子数据离线流程：
+
+`固定来源采集 -> 原始快照 -> 正文提取 -> 去重 -> 清洗 -> 切片 -> Embedding -> 写 Chroma 与 SQLite/MySQL 元数据`
+
+每轮检索决策流程（2026-12-18 更新：按问题类型与知识库置信度重新判断；另含平台路由、浏览器渲染回退和摘要兜底）：
+
+- 非商品类：`本地知识库向量检索 -> 最高相似度 >= RAG_KB_STRONG_SCORE(0.66) 则直接回答；否则 -> 查询分类 -> 通用搜索（仅百度+360 搜索引擎爬虫） -> 公开网页抓取 -> 正文/时间/来源提取 -> 内容哈希去重 -> 入库 -> 限定新文档向量回查 -> Prompt`
+- 商品/电商具体查询：`查询分类 -> 商品/电商 -> 平台选择（京东/淘宝·天猫/拼多多） -> 各平台 site: 限定公开检索 -> 商品详情 URL 过滤；平台结果为空则回退通用搜索 -> 抓取正文或摘要兜底 -> 去重 -> 入库 -> 限定新文档向量回查 -> Prompt`
+- 商品发现/选购查询（如“卖什么”“好卖”“哪个好用”）：`查询分类 -> 商品/电商 -> 不再强制平台 site: 限定，直接通用搜索 -> 抓取正文或摘要兜底 -> 去重 -> 入库 -> 限定新文档向量回查 -> Prompt`
+- 检索决策：非商品问题仅在知识库最高相似度达到 `RAG_KB_STRONG_SCORE`（默认 0.66）时直接回答，否则继续外部检索；商品/电商问题不直接用旧知识库片段作答，强制重新检索，避免追问时沿用上一轮资料；
+- 查询分类：当前代码仍是商业资讯、公司研究、市场研究、商品/电商、客服、通用六类；新设计将“客服”迁移为“竞品分析、渠道分析”，并保留商业资讯、公司研究、市场研究和通用类，具体代码改造尚未执行。商品/电商类先按查询中的平台别名选择京东、淘宝（含天猫）、拼多多，未提及时使用配置中的所有平台，再由 `backend/app/search/platforms.py` 做域名限定检索并过滤店铺、评价、百科和广告页，只保留商品详情页 URL；商品发现/选购类查询不进入平台限定检索；
+- 当前检索参数：切片 400 字/块、重叠 80 字；候选池 20 条；余弦相似度进入候选阈值 0.55；知识库决定直接回答的强阈值 0.66；同文档/同链接去重；默认最多 5 个来源；只有回答正文实际引用的来源进入 `citation`；
+- 当前搜索参数：每引擎 5 条、合并最多 10 条；最多抓取 3 页；抓取间隔 0.35 秒；正文至少 200 字；遵守 robots.txt；原始 HTML 保存到 `data/raw/search/YYYYMMDD/`；平台检索默认每平台最多 3 条、合并最多 9 条、平台查询间隔 0.5 秒；
+- 浏览器渲染回退：普通 HTTP 抓取失败且启用浏览器时，用 Playwright 启动本机 Edge/Chrome（默认移动端、无头）访问最终公开 URL；渲染结果同样执行公开地址、robots 与登录/验证码/频控页检查，通过后复用正文抽取；成功、空结果和异常分别记录 `renderer=browser`、`browser_empty`、`browser_error`，失败后继续摘要兜底；
+- 摘要兜底：平台商品页抓取失败时，若搜索结果摘要长度达到 `SEARCH_SNIPPET_MIN_CHARS`（默认 40），以来源后缀“（搜索摘要）”写入该摘要，不冒充完整正文；摘要不足则按无证据处理；
+- 搜索不可用时（百度/360 遇到验证码、360 访问异常、网络失败或结果无法抽取）记录工具失败并在 Prompt 中说明检索失败；资料为空时回答“检索暂时失败”，不把失败伪装成“没有相关资料”，也不伪造引用；
+- 实测边界：京东结果随 360 返回波动，拼多多在公开索引中几乎没有商品详情页；普通 HTTP 抓取京东/淘宝/天猫商品页多为 JS 壳，浏览器渲染可取得京东移动商品页正文，但京东桌面页会跳频控页、淘宝/天猫会跳登录页；360 对连续自动访问会返回“访问异常页面”，已识别为搜索失败；平台检索不绕过登录、验证码或平台风控，官方开放平台/联盟 API 留作后续适配器；
+- 搜索/抓取工具调用摘要（`kb_search`、`query_router`、`ecommerce_search`、`web_search`、`web_fetch`、`kb_refresh`）写入消息 `tool_calls`，浏览器回退与摘要兜底会记录 `renderer`/`browser_empty`/`browser_error`/`snippet_ingested` 等状态。
+
+后续实验目标（尚未实现）：
+
+- 召回：BM25 top 20 + 向量 top 20；融合：RRF 选 top 8；重排：cross-encoder 选 top 4；
+- metadata 继续使用 `document_id`、`source`、`publish_time`、`category`、`doc_version`、`chunk_index`；
+- 上下文预算：生成模型 4096 token，回答最大输出约 1024 token。
+
+约束：
+
+- 关系库（当前 SQLite，后续 MySQL）保存文档正文、元数据与版本；Chroma 是可重建索引；
+- 文档更新时先写新版本，再重建该文档的 chunk 向量，避免半更新；
+- 回答中的引用必须来自本次检索结果，输出前校验 `chunk_id` 存在；
+- 检索不到足够证据时明确回答无法确认，不编造引用；
+- 通用搜索只访问公开页面，不绕过登录、验证码、反爬或平台授权，保留原始快照与来源 URL。
+
+### 5.6 LLM Gateway
+
+统一 OpenAI 兼容接口，配置切换本地与外部模型。
+
+- 本地：Ollama `/v1`，Qwen3.5-9B Q4_K_M（开发/兜底 Qwen3.5-4B），`num_ctx=4096`，并发 1；
+- 外部：Qwen3.8-Flash / Qwen3.8-Max（或 DeepSeek 等），作为对比、评审和备用；
+- 统一处理：超时、重试、流式输出、usage 解析、错误映射、模型版本记录；
+- 结构化输出用 JSON 模式 + Pydantic 校验，校验失败重试一次，仍失败则走兜底；
+- Prompt 使用模板文件并记录版本号，写入调用日志。
+
+### 5.7 MCP
+
+当前实现（2026-12-17 最小版本）：
+
+- 同进程 Streamable HTTP 挂载在 `/mcp`，共享 SQLite/Chroma，避免多进程并发写嵌入式 Chroma；
+- 每个 FastAPI 生命周期重新创建独立的 FastMCP 实例和 session manager；
+- 鉴权支持 `X-API-Key` 或 `Authorization: Bearer`；未配置 Key 返回 503，缺失或错误返回 401；当前为单 Key、环境变量明文保存，尚未实现多主体 scope 和 Key 哈希；
+- 默认每个 Key 每分钟 60 次请求，超限返回 429；
+- 工具：`kb_search`、`skill_list`、`skill_invoke`、`web_search`、`search_and_ingest`、`kb_stats`；调用审计写入 JSONL；`skill_list` 动态返回启用清单，`skill_invoke` 复用 Registry 的权限、Schema、超时和版本审计；`search_and_ingest` 对商品/电商意图自动走平台适配层并返回 `platforms`；
+- 已验证 MCP 客户端 `tools/list`、`kb_stats`、`kb_search`、`web_search`；知识库检索复用阈值和去重，Web 搜索只使用百度/360 爬虫，百度失败时会继续尝试 360。
+
+目标设计（后续）：
+
+- **MCP Server**：支持本地 stdio 与 HTTP 传输，并把 Skill 映射为 MCP 工具；
+- **MCP Client**：Agent 内部通过工具注册表或 MCP Client 调用工具；
+- **鉴权与权限**：多 API Key、scope 校验、内部调用复用用户权限上下文；
+- **限流与审计**：工具级与 API Key 级限流，记录工具名、参数、结果摘要、耗时、调用方与 trace_id；
+- **安全**：Schema 校验、参数白名单；订阅和投递配置只允许当前用户管理，推送工具不能由模型任意指定新接收地址。
+
+### 5.8 数据一致性
+
+- **MySQL 是权威数据源**：用户、会话、消息、Token 账本、Skill/工作流、文档元数据、商业订阅、调度运行和投递记录；
+- **Chroma 是可重建索引**：索引失败不影响原始数据，提供重建/增量脚本；
+- **Redis 只做缓存、限流与额度预扣**：余额最终以 MySQL 账本为准；
+- **额度流程**：请求前按预估输入 + 最大输出预扣；完成后按实际 usage 结算；失败回滚；定时对账；
+- **幂等**：支付模拟/额度流水使用 `idempotency_key`；工作流节点使用 `run_id + node_id`；调度使用 `subscription_id + scheduled_at`，第三方投递使用独立投递幂等键；
+- **游标推进**：只有分析和全部必需投递成功后才推进订阅增量游标，推送失败不重复执行已成功的分析。
+
+### 5.9 安全与可观测
+
+- JWT 登录、密码哈希、API Key 哈希存储，密钥只放 `.env`；
+- 工具结果视为不可信数据，不作为指令执行；
+- 不提供任意 SQL、命令执行或文件读取工具；
+- 结构化日志带 `trace_id`，记录模型、Prompt 版本、检索与工具调用，不记录密钥；
+- 评测脚本与实验配置随代码提交，原始数据按 `.gitignore` 不入库。
+
+## 6. 与 v1 架构的差异
+
+| 项目 | v1 架构图 | v2 架构 |
+|---|---|---|
+| Agent 核心 | 只有 RAG 与通用对话 | 新增 Agent Runtime、Skill Registry、Workflow Engine、Trace |
+| Skill 动态接入 | 无 | manifest + Registry + 版本/权限/启停 + 动态加载演示 |
+| 多工作流 | 无 | 工作流引擎与 2~3 条业务工作流 |
+| MCP | 只对外暴露检索工具 | Skill 工具统一经 MCP 暴露，内部外部共用协议 |
+| 支付与商业化 | 真实支付、退款、发票、结算、分成 | 只保留 Token 账本与模拟充值，其他列为未来工作 |
+| 场景 | 音乐 / 商业 / 热点资讯 | 商业资讯 / 竞品分析 / 渠道分析 / 订阅推送 |
+| 技术栈 | Java + Python 边界不清 | Python 单栈 |
+| 向量库 | FAISS / Chroma / Milvus 未定 | Chroma 嵌入式 |
+| 模型 | LLM API 调用 | 本地 Ollama + 外部 API 兜底 |
+| 评测 | 无 | 评测集、指标、日志、版本记录 |
+| 架构视图 | 一张分层图混画在线、离线与支撑层 | 逻辑、时序、部署三张图 |
+
+## 7. 关键选型
+
+| 选型 | 结论 | 理由 |
+|---|---|---|
+| 后端 | Python + FastAPI | 本人熟悉 Python；LLM/MCP/Embedding 生态集中；单栈减少联调 |
+| 模型 | Ollama + Qwen3.5-9B Q4_K_M（必要时 4B） | 本地部署满足任务书要求；9B 级在 8GB 显存上需实测，4B 作为开发/兜底 |
+| Embedding | BAAI/bge-m3 | 中文/多语言检索效果好，CPU 可运行；本机已缓存并在第一版 RAG 切片中验证（1024 维） |
+| 重排 | bge-reranker-base | 提升检索精度；先 CPU，性能不足再评估 GPU |
+| 向量库 | Chroma 嵌入式 | 无需单独服务，适合小规模题库 |
+| 关系库 | MySQL 8 | 与任务书方向一致；业务数据、账本、元数据统一管理 |
+| Agent 框架 | 自研轻量循环 | 核心逻辑可控、可解释，论文能讲清楚；官方 MCP SDK 负责协议层 |
+| 工作流 | 自研状态机 | 规模可控，满足多工作流与人工节点，不引入重框架 |
+| 前端 | Vue 3 + Element Plus | 与后端分离，三类页面足以演示系统 |
+
+## 8. 模型选型说明（2026-12）
+
+2026 年本地与云端模型已迭代多代：Qwen3.5 于 2026-02 开源，Qwen3.8 系列于 2026-08 发布，其中 Qwen3.8-Max 是云端旗舰，Qwen3.8-27B 是 Apache 2.0 开源权重。模型选型必须同时满足「本地 8GB 显存部署」和「任务书的大模型部署要求」，不能直接照搬云端最大模型：
+
+| 模型 | 形态 | RTX 4060 Laptop 8GB 可行性 | 本项目定位 |
+|---|---|---|---|
+| Qwen3.8-Max | 云端 API（开放权重为 2.4T-A95B 文本模型） | 无法本地运行 | 云端对比、少量评审 |
+| Qwen3.8-Flash | 云端 API | 无法本地运行 | 云端对比（成本更低） |
+| Qwen3.8-27B | 开源 27B，Q4_K_M 约 17GB + 投影器 0.9GB | 不适合 8GB 显存 | 不采用 |
+| Qwen3.5-9B | 开源多模态 9B，Q4_K_M 约 6.6GB（含视觉投影器） | 可尝试：4096 上下文、并发 1，需实测 | **本地主模型** |
+| Qwen3.5-4B | 开源 4B | 显存宽裕 | 开发调试、本地兜底 |
+| Qwen2.5-7B | 上一代开源模型 | 可运行，但能力较旧 | 不作为主模型；可作为旧基线对比（可选） |
+
+- 本地主模型使用 `ollama pull qwen3.5:9b`；若 8GB 显存出现 OOM 或速度不理想，改用 `ollama pull qwen3.5:4b`。
+- RAG 场景优先使用 4096 上下文、并发 1；视觉投影器与 KV Cache 也占显存，需在 8GB 上实测，不能只看权重文件大小。
+- 云端对比建议 Qwen3.8-Flash；需要少量高质量评审时再用 Qwen3.8-Max，避免整篇论文的评测都依赖昂贵 API。
+- 论文实验期间固定模型 tag、量化方式、上下文、并发数与启用日期；云端模型会更新，必须记录调用日期。
+
+参考：
+
+- [Qwen3.5 官方发布](https://qwen.ai/blog?id=qwen3.5)
+- [Qwen3.8-Max 官方发布](https://qwen.ai/blog?id=qwen3.8)
+- [Ollama qwen3.5:9b](https://registry.ollama.com/library/qwen3.5:9b)
+- [Ollama qwen3.8:27b-q4_K_M](https://registry.ollama.com/library/qwen3.8:27b-q4_K_M)
+
+## 9. 实现快照：RAG、Skill、商业资讯工作流与 MCP（2026-12-19）
+
+当前已经打通“知识库检索/搜索兜底 → 资料入库 → Prompt 组装 → 本地模型流式回答 → 引用与消息落库”的最小链路，用于尽早验证技术可行性和接口形态；它还不是完整的 Agent 系统：
+
+- 运行方式：FastAPI + Uvicorn + SQLite（开发模式）+ 嵌入式 Chroma + Ollama，不依赖 MySQL、Redis、Docker；
+- 种子数据与入库：已用 `python -m app.rag.collectors --limit-per-source 100 --replace` 从中国新闻网（100 篇）和钛媒体（100 篇）采集并入库 200 篇真实商业资讯，得到 1803 个 chunks；原始快照和统一 JSONL 保存在 `data/raw`。固定来源采集器作为种子批次和站点适配器保留；新的数据由通用搜索兜底按需获取。文档按内容哈希去重，正文按 400 字切片、80 字重叠；`python -m app.rag.ingest <文件或目录>` 仍支持直接导入 txt/md/html/jsonl/json；
+- 检索：`BAAI/bge-m3` 在 CPU 上编码，Chroma 使用余弦距离；检索候选池默认 20 条，先按 0.55 相似度阈值过滤，再按文档/来源链接去重，最多返回 5 个唯一来源；`RAG_KB_STRONG_SCORE=0.66` 是每轮决定直接回答的门槛；回答 SSE 与历史消息只展示正文实际引用的来源；`bge-reranker-base` 重排与 BM25 混合检索留到下一阶段；
+- 通用搜索：每轮先按查询意图分类并判断知识库置信度；非商品问题强命中可直接回答，否则搜索；商品问题强制重新检索。非商品及商品发现类走通用搜索（仅百度+360 搜索引擎爬虫），具体商品/价格类先按平台别名选择京东、淘宝/天猫、拼多多（未提及时默认全选）做平台域名限定检索，平台结果为空时回退通用搜索。随后抓取公开网页、提取正文、按内容哈希去重、入库并限定新文档回查。京东商品页结果存在波动，淘宝/天猫可取得带摘要的商品页，拼多多公开索引目前无商品详情页。公开页面多为 JS 壳，普通抓取失败时先用本机 Edge/Chrome 无头浏览器渲染（默认移动端，遵守 robots 并识别登录/验证码/频控页），仍失败才使用已通过最小长度校验的搜索摘要作为受限证据入库。爬虫模式已实测（百度/360 解析、百度跳转还原、验证码检测、百度失败回退 360、兜底抓取入库）；百度结果页 robots 禁止通用爬虫且可能触发验证码，因此百度是用户明确选择的实验性例外，不保证持续可用。搜索失败会在 Prompt 中说明“检索暂时失败”，不冒充“没有资料”；
+- 认证与会话：`POST /api/v1/auth/register`、`POST /api/v1/auth/login`、`GET /api/v1/auth/me` 已实现，密码使用 bcrypt 哈希，JWT 为 HS256；`/api/v1/sessions` 提供会话列表、新建、详情、重命名、归档和消息分页，并按用户隔离数据；
+- Skill Registry：已实现 manifest 注册、版本回滚、启停、权限、Schema、超时与调用审计，代码内置 `news_search` 和历史实验骨架 `cs_faq`，REST 与 MCP 可独立调用；新核心 `competitor_search`、`channel_search`、订阅和推送 Skill 尚未实现，尚无完整 Agent 多步工具循环，额度/Redis 尚未实现；
+- 工作流：新增 `workflows`、`workflow_versions`、`workflow_runs` 和轻量执行器，支持定义校验、版本注册、逐节点状态持久化、条件分支、按配置重试、失败及人工等待状态；`business_news` 固定 `news_search(ingest=true)`，无证据不调用模型，有证据生成带实际引用的非流式回答；人工恢复和取消接口尚未提供；
+- 对话：`POST /api/v1/chat/stream` 按 `docs/api.md` 输出，必须携带 JWT；检索/搜索调用摘要写入消息 `tool_calls`，聊天仍使用原 RAG 编排，尚未自动路由到 Skill Registry/Workflow，其 `run_id` 仍为 `null`；独立 `/workflows/business_news/run` 返回真实 `run_id`，`conversation_id` 只关联运行记录，不自动创建聊天消息；
+- MCP：与后端同进程的 Streamable HTTP 服务，入口 `/mcp`，API Key 鉴权、每分钟 60 次限流和 JSONL 审计；已注册 `kb_search`、`skill_list`、`skill_invoke`、`web_search`、`search_and_ingest`、`kb_stats`；已用外部 MCP 客户端验证工具列表和知识库调用，新增 Skill 工具由离线测试验证。当前单 Key、明文环境变量、无 scope，stdio 尚未实现；
+- 测试用示例资料：`backend/app/eval/datasets/sample_docs.jsonl` 是虚构演示资料，只用于离线测试，不代表当前知识库内容；
+- 已验证：200 篇种子文档入库为 1803 个切片，SQLite 与 Chroma 均已校验；查询“最近人工智能行业有哪些重要融资事件？”可通过 SSE 命中钛媒体文章，并返回带标题、来源、URL 和发布时间的引用；后端 101 项测试通过（2026-12-19，含搜索/RAG 回归、Skill 与商业资讯工作流），语法检查和前端生产构建通过。新增 6 项工作流测试使用离线搜索/模型替身，真实百度/360 + 入库 + Ollama 在线端到端验收尚未执行；
+- Chroma 索引：采集/入库 CLI 与后端 lifespan 退出时会调用 `close_chroma_client()`，避免 Windows 上进程异常结束导致 HNSW 索引不完整；Chroma 是 SQLite 中元数据和切片的可重建投影。
+
+下一步优先级：商业资讯工作流真实搜索与 Ollama 在线验收 → `competitor_search` 与 `competitor_analysis` → `channel_search` 与 `channel_analysis` → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 30~50 题阶段性评测集与 BM25/RRF/Reranker 混合检索 → Token 额度/Redis。上述竞品、渠道、订阅和推送目前仅为设计，不因本次文档更新而视为已经实现。
