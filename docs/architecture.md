@@ -269,11 +269,12 @@ enabled: true
 
 工作流定义与执行分离，定义存 `workflows` / `workflow_versions`，执行状态存 `workflow_runs.state`。
 
-首版节点类型：
+节点类型：
 
 | 节点 | 说明 |
 |---|---|
 | `start` | 入口 |
+| `memory` | 读取短期历史、判断追问相关性、生成检索背景 |
 | `llm` | 模型生成或分类 |
 | `skill` | 调用已注册 Skill |
 | `condition` | 条件分支 |
@@ -287,17 +288,18 @@ enabled: true
 - `human` 节点保存等待状态，返回给前端，后续可恢复；
 - 记录节点输入输出、耗时和错误。
 
-当前实现（2026-12-19 第一版）：
+当前实现（2026-12-19，商业资讯 `1.1.0`）：
 
-- 定义契约位于 `backend/app/workflows/definition.py`，启动时从 `backend/app/workflows/definitions/*.json` 注册；`backend/app/workflows/registry.py` 管理版本和查询，`engine.py` 逐节点执行并保存状态。
-- 已支持 `start/skill/condition/llm/human/end`、连通性/循环/节点引用校验、`${...}` 参数解析、条件运算、按节点 `max_retries` 重试、失败状态和人工等待状态；每次 Skill 审计关联 `run_id`。
+- 定义契约位于 `backend/app/workflows/definition.py`，启动时从 `backend/app/workflows/definitions/*.json` 注册；`backend/app/workflows/registry.py` 管理版本和查询，`engine.py` 逐节点执行并保存状态，`memory.py` 负责短期记忆、相关性判断和会话消息持久化。
+- 已支持 `start/memory/skill/condition/llm/human/end`、连通性/循环/节点引用校验、`${...}` 参数解析、条件运算、按节点 `max_retries` 重试、失败状态和人工等待状态；每次 Skill 审计关联 `run_id`。
 - `human` 当前能持久化 `WAITING_HUMAN`，但尚未提供恢复执行接口；`CANCELLED` 是保留状态，尚未提供取消接口。
-- `business_news` 已落地：`start → retrieve(news_search, limit=3, ingest=true) → has_evidence → answer → end`，无证据时进入 `no_evidence`。LLM 节点使用非流式 `complete_chat()`，只保留正文实际引用的来源。
-- 独立 REST 运行接口返回并持久化真实 `run_id`；原 `/chat/stream` 未改动，仍使用原 RAG 编排，`run_id=null`。`conversation_id` 仅关联运行记录，不自动创建会话消息。
+- `business_news` 当前流程为 `start → memory → retrieve(news_search, limit=3, ingest=true) → has_evidence → answer → end`，无证据时进入 `no_evidence`。LLM 节点使用非流式 `complete_chat()`，只保留正文实际引用的来源。
+- `memory` 默认读取最近 6 条非空问答；明确指代、纯省略或达到词面相关阈值的追问才携带历史并拼接上一轮用户问题作为检索背景。无关新问题的检索词不变，模型历史为空。该规则可解释、无额外模型调用，但不能等同于完整的语义查询改写。
+- 独立 REST 运行接口返回并持久化真实 `run_id`；原 `/chat/stream` 未改动，仍使用原 RAG 编排和最近 6 条基础历史，`run_id=null`。工作流传入本人 ACTIVE 会话时，成功后写入本轮消息；不传会话则无状态运行，失败或等待人工不写消息。
 
 业务工作流状态：
 
-1. **商业资讯检索与问答 `business_news`**：第一版已完成离线验证，真实搜索/Ollama 在线验收待做；问题改写、混合检索、重排和追问仍属后续增强；
+1. **商业资讯检索与问答 `business_news`**：`1.1.0` 已完成短期记忆、相关性追问和消息持久化的离线验证，真实搜索/Ollama 在线验收待做；语义查询改写、混合检索和重排仍属后续增强；
 2. **竞品分析 `competitor_analysis`（下一条核心流程，未实现）**：确认竞品实体与时间范围 → `competitor_search` 分实体检索 → 去重入库 → 按产品/价格/融资/渠道/市场动作构建证据矩阵 → 生成带引用对比 → 标注缺失信息与推断；
 3. **渠道分析 `channel_analysis`（目标流程，未实现）**：确认渠道与分析维度 → `channel_search` 检索公开规则、费用、用户触达和趋势证据 → 分渠道对比 → 生成带引用报告；
 4. **订阅分析与推送 `subscription_digest`（目标流程，未实现）**：读取订阅 → 按上次成功游标获取增量资料 → 去重 → 调用资讯/竞品/渠道工作流 → 生成摘要 → 第三方投递 → 保存运行与投递状态。
@@ -489,11 +491,11 @@ enabled: true
 - 通用搜索：每轮先按查询意图分类并判断知识库置信度；非商品问题强命中可直接回答，否则搜索；商品问题强制重新检索。非商品及商品发现类走通用搜索（仅百度+360 搜索引擎爬虫），具体商品/价格类先按平台别名选择京东、淘宝/天猫、拼多多（未提及时默认全选）做平台域名限定检索，平台结果为空时回退通用搜索。随后抓取公开网页、提取正文、按内容哈希去重、入库并限定新文档回查。京东商品页结果存在波动，淘宝/天猫可取得带摘要的商品页，拼多多公开索引目前无商品详情页。公开页面多为 JS 壳，普通抓取失败时先用本机 Edge/Chrome 无头浏览器渲染（默认移动端，遵守 robots 并识别登录/验证码/频控页），仍失败才使用已通过最小长度校验的搜索摘要作为受限证据入库。爬虫模式已实测（百度/360 解析、百度跳转还原、验证码检测、百度失败回退 360、兜底抓取入库）；百度结果页 robots 禁止通用爬虫且可能触发验证码，因此百度是用户明确选择的实验性例外，不保证持续可用。搜索失败会在 Prompt 中说明“检索暂时失败”，不冒充“没有资料”；
 - 认证与会话：`POST /api/v1/auth/register`、`POST /api/v1/auth/login`、`GET /api/v1/auth/me` 已实现，密码使用 bcrypt 哈希，JWT 为 HS256；`/api/v1/sessions` 提供会话列表、新建、详情、重命名、归档和消息分页，并按用户隔离数据；
 - Skill Registry：已实现 manifest 注册、版本回滚、启停、权限、Schema、超时与调用审计，代码内置 `news_search` 和历史实验骨架 `cs_faq`，REST 与 MCP 可独立调用；新核心 `competitor_search`、`channel_search`、订阅和推送 Skill 尚未实现，尚无完整 Agent 多步工具循环，额度/Redis 尚未实现；
-- 工作流：新增 `workflows`、`workflow_versions`、`workflow_runs` 和轻量执行器，支持定义校验、版本注册、逐节点状态持久化、条件分支、按配置重试、失败及人工等待状态；`business_news` 固定 `news_search(ingest=true)`，无证据不调用模型，有证据生成带实际引用的非流式回答；人工恢复和取消接口尚未提供；
-- 对话：`POST /api/v1/chat/stream` 按 `docs/api.md` 输出，必须携带 JWT；检索/搜索调用摘要写入消息 `tool_calls`，聊天仍使用原 RAG 编排，尚未自动路由到 Skill Registry/Workflow，其 `run_id` 仍为 `null`；独立 `/workflows/business_news/run` 返回真实 `run_id`，`conversation_id` 只关联运行记录，不自动创建聊天消息；
+- 工作流：已有 `workflows`、`workflow_versions`、`workflow_runs` 和轻量执行器，支持定义校验、版本注册、逐节点状态持久化、条件分支、按配置重试、失败及人工等待状态；`business_news 1.1.0` 固定 `news_search(ingest=true)`，无证据不调用模型，有证据生成带实际引用的非流式回答；新增 `memory` 节点，以最近 6 条历史、明确指代和词面相关性支持追问，并隔离无关新话题；人工恢复和取消接口尚未提供；
+- 对话：`POST /api/v1/chat/stream` 按 `docs/api.md` 输出，必须携带 JWT；检索/搜索调用摘要写入消息 `tool_calls`，聊天仍使用原 RAG 编排和最近 6 条基础历史，尚未自动路由到 Skill Registry/Workflow，其 `run_id` 仍为 `null`；独立 `/workflows/business_news/run` 返回真实 `run_id`，传入本人 ACTIVE 会话时成功后写入本轮 user/assistant 消息，无会话时保持无状态；
 - MCP：与后端同进程的 Streamable HTTP 服务，入口 `/mcp`，API Key 鉴权、每分钟 60 次限流和 JSONL 审计；已注册 `kb_search`、`skill_list`、`skill_invoke`、`web_search`、`search_and_ingest`、`kb_stats`；已用外部 MCP 客户端验证工具列表和知识库调用，新增 Skill 工具由离线测试验证。当前单 Key、明文环境变量、无 scope，stdio 尚未实现；
 - 测试用示例资料：`backend/app/eval/datasets/sample_docs.jsonl` 是虚构演示资料，只用于离线测试，不代表当前知识库内容；
-- 已验证：200 篇种子文档入库为 1803 个切片，SQLite 与 Chroma 均已校验；查询“最近人工智能行业有哪些重要融资事件？”可通过 SSE 命中钛媒体文章，并返回带标题、来源、URL 和发布时间的引用；后端 101 项测试通过（2026-12-19，含搜索/RAG 回归、Skill 与商业资讯工作流），语法检查和前端生产构建通过。新增 6 项工作流测试使用离线搜索/模型替身，真实百度/360 + 入库 + Ollama 在线端到端验收尚未执行；
+- 已验证：200 篇种子文档入库为 1803 个切片，SQLite 与 Chroma 均已校验；查询“最近人工智能行业有哪些重要融资事件？”可通过 SSE 命中钛媒体文章，并返回带标题、来源、URL 和发布时间的引用；后端 107 项测试通过（2026-12-19，含搜索/RAG 回归、Skill 与商业资讯工作流），语法检查和前端生产构建通过。12 项工作流专项测试使用离线搜索/模型替身，覆盖相关追问、无关话题切换、6 条窗口、成功消息落库及会话边界；真实百度/360 + 入库 + Ollama 在线端到端验收尚未执行；
 - Chroma 索引：采集/入库 CLI 与后端 lifespan 退出时会调用 `close_chroma_client()`，避免 Windows 上进程异常结束导致 HNSW 索引不完整；Chroma 是 SQLite 中元数据和切片的可重建投影。
 
 下一步优先级：商业资讯工作流真实搜索与 Ollama 在线验收 → `competitor_search` 与 `competitor_analysis` → `channel_search` 与 `channel_analysis` → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 30~50 题阶段性评测集与 BM25/RRF/Reranker 混合检索 → Token 额度/Redis。上述竞品、渠道、订阅和推送目前仅为设计，不因本次文档更新而视为已经实现。

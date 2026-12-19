@@ -215,19 +215,22 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 
 ## 商业资讯工作流（2026-12-19）
 
-启动时自动注册 `app/workflows/definitions/business_news.json`。当前流程为：
+启动时自动注册 `app/workflows/definitions/business_news.json`，当前版本为 `1.1.0`。流程为：
 
 ```text
 start
+→ memory（最近 6 条消息、相关性判断、追问检索背景）
 → retrieve（news_search，limit=3，ingest=true，max_retries=0）
 → has_evidence（nodes.retrieve.result.count > 0）
-→ answer（非流式 LLM + RAG Prompt + 实际引用过滤）
+→ answer（非流式 LLM + 相关历史 + RAG Prompt + 实际引用过滤）
 → end
 
 无证据时：has_evidence → no_evidence，不调用模型。
 ```
 
-`ingest=true` 是正式商业资讯流程的显式配置，会执行搜索、公开正文抓取、去重入库和回查；独立调用 `news_search` 时仍默认 `ingest=false`，用于只搜索预览。执行器支持 `start/skill/condition/llm/human/end`、定义连通性与循环校验、节点持久化、条件分支、按配置重试、失败状态和人工等待状态；`tool_calls` 可关联工作流 `run_id`。
+`memory` 只读取当前用户会话的最近 6 条非空 user/assistant 消息，每条最多 1500 字。明确指代、纯省略追问，或排除通用提问前缀后字符二元组 Dice 相关性不低于 0.35 且带追问语气时，才把上一轮用户问题拼入检索词，并把相关历史交给回答模型；无关新问题的检索词保持原样，模型也不接收旧历史。这是可解释的轻量规则，不是语义相关性模型。
+
+`ingest=true` 是正式商业资讯流程的显式配置，会执行搜索、公开正文抓取、去重入库和回查；独立调用 `news_search` 时仍默认 `ingest=false`，用于只搜索预览。执行器支持 `start/memory/skill/condition/llm/human/end`、定义连通性与循环校验、节点持久化、条件分支、按配置重试、失败状态和人工等待状态；`tool_calls` 可关联工作流 `run_id`。
 
 登录后运行：
 
@@ -236,12 +239,12 @@ POST /api/v1/workflows/business_news/run
 Authorization: Bearer <JWT>
 Content-Type: application/json
 
-{"message":"最近人工智能融资事件","conversation_id":null}
+{"message":"这家公司最近有哪些融资动态？","conversation_id":12}
 ```
 
-返回统一的 `data` 中包含 `run_id`、`workflow_version`、`status`、`state`、`trace_id` 和时间字段；`state` 保存每个节点的状态/输出，以及最终 `answer`、`citations`、`usage`、`errors`。使用 `GET /api/v1/workflow-runs/{run_id}` 查看单次运行，`GET /api/v1/workflow-runs?conversation_id=<id>` 查看当前用户关联记录。
+返回统一的 `data` 中包含 `run_id`、`workflow_version`、`status`、`state`、`trace_id` 和时间字段；`state` 保存每个节点的状态/输出，以及最终 `answer`、`citations`、`usage`、`errors`。`state.nodes.memory` 另外记录加载/采用的历史条数、实际检索词、相关性分数与原因。使用 `GET /api/v1/workflow-runs/{run_id}` 查看单次运行，`GET /api/v1/workflow-runs?conversation_id=<id>` 查看当前用户关联记录。
 
-该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`；`conversation_id` 只关联运行记录，不自动创建聊天消息。完整 Agent 工具循环、第二条竞品分析工作流、订阅推送和真实百度/360 + Ollama 在线端到端验收尚未完成。
+该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`。传入本人 ACTIVE 会话时，成功运行（包括无证据固定回答）会把本轮 user/assistant 消息写入既有会话，并在 `state.conversation_messages` 返回消息 ID；不传 `conversation_id` 时保持无状态，不自动创建会话。失败或等待人工不写半截问答；归档会话返回 409，他人会话返回 404。完整 Agent 工具循环、第二条竞品分析工作流、订阅推送和真实百度/360 + Ollama 在线端到端验收尚未完成。
 
 ## 运行测试
 
@@ -249,7 +252,7 @@ Content-Type: application/json
 pytest -q
 ```
 
-当前后端 101 项测试通过（2026-12-19），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计，以及商业资讯工作流定义校验、证据分支、引用回答、失败持久化、配置重试、运行记录隔离和 REST 接口。新增工作流测试使用离线搜索与模型替身，不代表真实搜索/Ollama 在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试。
+当前后端 107 项测试通过（2026-12-19），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计，以及商业资讯工作流定义校验、证据分支、引用回答、失败持久化、配置重试、运行记录隔离和 REST 接口。其中工作流专项 12 项还覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话。新增工作流测试使用离线搜索与模型替身，不代表真实搜索/Ollama 在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试。
 
 ## 外部服务（计划配置）
 

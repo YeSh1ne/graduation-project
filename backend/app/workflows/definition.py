@@ -15,10 +15,11 @@ class WorkflowNode(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(min_length=1, max_length=64)
-    type: Literal["start", "skill", "condition", "llm", "human", "end"]
+    type: Literal["start", "memory", "skill", "condition", "llm", "human", "end"]
     next: str | None = None
     skill_id: str | None = None
     arguments: dict[str, Any] = Field(default_factory=dict)
+    max_messages: int = Field(default=6, ge=0, le=20)
     input_from: str | None = None
     prompt_id: str | None = None
     field: str | None = None
@@ -38,6 +39,7 @@ class WorkflowDefinition(BaseModel):
     version: str
     description: str = Field(min_length=1, max_length=2000)
     enabled: bool = True
+    persist_conversation: bool = False
     nodes: list[WorkflowNode] = Field(min_length=2, max_length=50)
 
     @model_validator(mode="after")
@@ -72,9 +74,9 @@ class WorkflowDefinition(BaseModel):
                 not node.field or not node.on_true or not node.on_false
             ):
                 raise ValueError("condition 节点必须配置 field、on_true 和 on_false")
-            if node.type == "start" and not node.next:
-                raise ValueError("start 节点必须配置 next")
-            if node.type in {"start", "skill", "condition", "llm", "human"}:
+            if node.type in {"start", "memory"} and not node.next:
+                raise ValueError(f"{node.type} 节点必须配置 next")
+            if node.type in {"start", "memory", "skill", "condition", "llm", "human"}:
                 if node.answer is not None:
                     raise ValueError("只有 end 节点可以配置固定 answer")
 

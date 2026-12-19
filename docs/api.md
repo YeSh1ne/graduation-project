@@ -168,7 +168,7 @@ POST /api/v1/auth/login
 }
 ```
 
-- `conversation_id` 为空时自动新建会话，并在 `start` 事件中返回；
+- `conversation_id` 为空时自动新建会话，并在 `start` 事件中返回；传入既有会话时会把最近 6 条非空 user/assistant 消息作为模型上下文，每条最多 1500 字，但外部检索仍只使用当前问题，不包含第 2.6 节工作流的相关性判断与追问检索背景；
 - `workflow_id`、`client_request_id` 当前为保留字段，尚未接入自动工作流路由或服务端幂等；需要运行工作流时调用第 2.6 节的独立 `/workflows/{workflow_id}/run`；
 - `client_request_id` 的服务端与用户绑定去重属于后续目标，当前不能据此假设重试已去重。
 - 当前实现（2026-12-19 更新）：每轮先按查询意图分类并判断知识库置信度；非商品问题仅在知识库最高相似度达到强阈值（默认 0.66）时直接回答，否则继续检索；商品问题强制重新检索（具体商品/价格走平台适配，商品发现/选购走通用搜索）。通用搜索只使用无搜索 API Key 的百度/360 爬虫（`baidu,so360`，百度失败或无结果时继续 360），随后搜索公开网页，抓取、清洗、入库后限定新文档回查。搜索失败、360“访问异常页面”、被验证码拦截或结果无法抽取时记录工具状态，并通过 Prompt 告知模型“检索暂时失败”，不伪装成“没有相关资料”，也不伪造引用。工具调用摘要保存在消息的 `tool_calls` 字段。
@@ -274,14 +274,16 @@ data: {"code": 50201, "message": "模型服务暂时不可用", "trace_id": "8f1
 {
   "workflow_id": "business_news",
   "name": "商业资讯检索与问答",
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "persist_conversation": true,
   "nodes": [
-    { "id": "start", "type": "start", "next": "retrieve" },
+    { "id": "start", "type": "start", "next": "memory" },
+    { "id": "memory", "type": "memory", "max_messages": 6, "next": "retrieve" },
     {
       "id": "retrieve",
       "type": "skill",
       "skill_id": "news_search",
-      "arguments": { "query": "${input.message}", "limit": 3, "ingest": true },
+      "arguments": { "query": "${nodes.memory.search_query}", "limit": 3, "ingest": true },
       "max_retries": 0,
       "next": "has_evidence"
     },
@@ -308,12 +310,16 @@ POST /api/v1/workflows/business_news/run
 Authorization: Bearer <JWT>
 Content-Type: application/json
 
-{"message":"最近人工智能融资事件","conversation_id":null}
+{"message":"这家公司最近有哪些融资动态？","conversation_id":12}
 ```
 
-该接口同步执行并以统一 `data` 返回完整运行记录，不是 SSE。`run_id` 为真实持久化记录 ID；`state.nodes` 包含节点状态、输出、尝试次数和错误，`state.answer`、`state.citations`、`state.usage`、`state.errors` 分别保存最终回答、正文实际引用、模型用量和失败信息。`conversation_id` 只用于关联运行记录，不自动创建聊天消息；原 `/chat/stream` 尚未自动路由到工作流。
+该接口同步执行并以统一 `data` 返回完整运行记录，不是 SSE。`run_id` 为真实持久化记录 ID；`state.nodes` 包含节点状态、输出、尝试次数和错误，`state.answer`、`state.citations`、`state.usage`、`state.errors` 分别保存最终回答、正文实际引用、模型用量和失败信息。`state.nodes.memory` 记录 `loaded_history_count`（实际加载条数）、`history_count`（本次采用条数）、`search_query`、`context_used`、`relevance_score` 和 `relevance_reason`。
 
-首版节点类型：`start`、`llm`、`skill`、`condition`、`human`、`end`。运行状态取值：`RUNNING`、`WAITING_HUMAN`、`SUCCEEDED`、`FAILED`、`CANCELLED`；其中 `human` 可进入并持久化等待状态，但恢复接口尚未提供，`CANCELLED` 为保留状态。
+`conversation_id` 为空时不读取或写入会话，也不自动创建会话；传入本人 ACTIVE 会话时，`memory` 读取最近 6 条非空 user/assistant 消息，每条最多 1500 字。明确指代、纯省略追问，或排除通用提问前缀后词面相关性达到阈值且带追问语气时，检索使用“上一轮用户问题 + 当前追问”，回答模型接收相关历史；无关新问题只使用当前问题，不接收旧历史。当前相关性采用轻量规则与字符二元组 Dice 系数，不是语义分类模型。
+
+定义启用 `persist_conversation=true` 且传入 `conversation_id` 时，成功运行会把本轮 user/assistant 消息写入该会话，包括无证据固定回答；`state.conversation_messages` 返回两个消息 ID，助手消息 `tool_calls` 摘要关联 `run_id` 和实际检索词。失败、持久化异常或 `WAITING_HUMAN` 不写入半截问答。归档会话返回 409/40901，他人或不存在的会话返回 404/40401。原 `/chat/stream` 尚未自动路由到工作流。
+
+节点类型：`start`、`memory`、`llm`、`skill`、`condition`、`human`、`end`。运行状态取值：`RUNNING`、`WAITING_HUMAN`、`SUCCEEDED`、`FAILED`、`CANCELLED`；其中 `human` 可进入并持久化等待状态，但恢复接口尚未提供，`CANCELLED` 为保留状态。
 
 ### 2.7 商业订阅与第三方投递（设计目标，未实现）
 

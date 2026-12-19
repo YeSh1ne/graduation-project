@@ -2,23 +2,23 @@
 
 > 项目：商业资讯与客户服务的 Agent 系统  
 > 更新日期：2026-12-19  
-> 本次主题：商业资讯工作流第一版、业务口径澄清与订阅推送设计  
+> 本次主题：商业资讯工作流相关性追问、短期记忆与消息持久化
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
 
-当前已完成数据与 RAG 的最小闭环、通用搜索兜底、JWT 认证、会话与消息、流式聊天页、最小 MCP 服务、Skill Registry 第一版、`news_search`、历史实验骨架 `cs_faq`，以及独立非流式的 `business_news` 商业资讯工作流。该工作流固定搜索并抓取入库，回查到证据后生成带引用回答；无证据时明确结束，不调用模型。2026-12-31 关卡中的“数据可检索、至少 30 篇文献、论文目录”已有对应成果：200 篇真实种子资讯、1803 个切片、48 条已核验参考文献和论文目录工作稿。
+当前已完成数据与 RAG 的最小闭环、通用搜索兜底、JWT 认证、会话与消息、流式聊天页、最小 MCP 服务、Skill Registry 第一版、`news_search`、历史实验骨架 `cs_faq`，以及独立非流式的 `business_news 1.1.0` 商业资讯工作流。该工作流固定搜索并抓取入库，回查到证据后生成带引用回答；无证据时明确结束，不调用模型。新增 `memory` 节点后可读取最近 6 条会话消息，只让相关追问携带历史并拼接检索背景，无关新问题不受旧对话影响；成功运行会把本轮问答写回既有会话。2026-12-31 关卡中的“数据可检索、至少 30 篇文献、论文目录”已有对应成果：200 篇真实种子资讯、1803 个切片、48 条已核验参考文献和论文目录工作稿。
 
-搜索层只保留 `crawl + baidu,so360`：百度优先，百度失败、无结果或链接无法解析时继续尝试 360，不需要搜索 API Key。商业资讯工作流通过独立 REST 接口运行，不替换已验收的原 SSE 聊天链路；原聊天尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`。
+搜索层只保留 `crawl + baidu,so360`：百度优先，百度失败、无结果或链接无法解析时继续尝试 360，不需要搜索 API Key。商业资讯工作流通过独立 REST 接口运行，不替换已验收的原 SSE 聊天链路；原 SSE 已有最近 6 条基础模型历史，但检索仍只用当前问题，且尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`。
 
-根据指导老师最新说明，“客户服务”重新明确为面向企业的商业信息、竞品/渠道分析与订阅推送，不是传统售后客服。本期不再建设 FAQ、订单、工单；新增竞品、渠道、订阅和第三方推送设计已完成，但代码尚未实现，详见第 11 节。
+根据指导老师最新说明，“客户服务”重新明确为面向企业的商业信息、竞品/渠道分析与订阅推送，不是传统售后客服。本期不再建设 FAQ、订单、工单；新增竞品、渠道、订阅和第三方推送设计已完成，但代码尚未实现，详见第 11 节。本次代码与验证范围见第 12 节。
 
-现有代码最近一次验证结果（本次只改设计文档，未重新执行测试）：
+本次实际验证结果：
 
-- 后端：101 项 pytest 测试全部通过，其中商业资讯工作流新增 6 项；
+- 后端：107 项 pytest 测试全部通过，其中商业资讯工作流专项 12 项；
 - 后端：`compileall` 语法检查通过；
 - 前端：`npm run build` 生产构建通过；
-- 工作流测试使用离线搜索与模型替身，覆盖成功、无证据、失败持久化、配置重试、定义校验、运行记录隔离和 REST 接口；尚未执行真实百度/360 + 正文抓取入库 + Ollama 的在线端到端验收；
+- 工作流测试使用离线搜索与模型替身，覆盖成功、无证据、失败持久化、配置重试、定义校验、运行记录隔离、REST 接口、相关追问、无关话题切换、历史窗口、消息持久化和会话边界；尚未执行真实百度/360 + 正文抓取入库 + Ollama 的在线端到端验收；
 - 真实百度搜索的历史结果与最近复测限制见第 3.3 节；
 - 前端没有独立单元测试脚本，本次未执行浏览器端端到端测试；
 - 未启动或遗留后端、前端开发服务器。
@@ -37,15 +37,15 @@
 | 网页抓取 | 已完成第一版 | 普通 HTTP、公开地址检查、robots、正文抽取、原始快照；可回退无头浏览器与达标搜索摘要 |
 | 电商平台适配 | 已完成公开搜索版 | 京东、淘宝/天猫、拼多多选择与商品 URL 过滤；不等于官方实时商品数据接口 |
 | 认证与会话 | 已完成第一版 | JWT 注册、登录、me；会话列表、新建、详情、重命名、归档、消息分页；按用户隔离 |
-| 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，检索与工具摘要写入消息 `tool_calls` |
+| 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，最近 6 条基础历史进入模型，检索与工具摘要写入消息 `tool_calls` |
 | MCP | 最小版本已完成 | 同进程 `/mcp`；API Key、限流、审计；新增 `skill_list`、`skill_invoke` 动态 Skill 入口 |
 | 前端 | 登录与聊天页已完成 | Vue 3 + Vite；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成 | manifest、版本/回滚、权限、启停、Schema、超时、审计；REST/MCP 已接入，审计可关联工作流 `run_id` |
 | 核心商业 Skill | 已实现 1 个，另有 1 个历史骨架 | 核心为 `news_search`；`cs_faq` 仅是历史实验；`competitor_search`、`channel_search` 尚未实现 |
 | Agent 多步工具循环 | 尚未实现 | 当前有查询路由与工具调用摘要，不是完整 Agent Runtime；原 SSE 聊天的 `run_id` 仍为 `null` |
-| 工作流引擎 | 第一版已完成 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录；人工恢复和取消接口待做 |
-| 商业资讯工作流 | 第一版已完成离线验证 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支和引用回答；在线验收未做 |
+| 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
+| 商业资讯工作流 | `1.1.0` 已完成离线验证 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收未做 |
 | 竞品/渠道工作流 | 设计已完成，代码未实现 | 下一条为 `competitor_analysis`，再扩展 `channel_analysis`；最终至少 2 条的要求尚未达成 |
 | 商业订阅与定时调度 | 设计已完成，代码未实现 | 订阅 CRUD、cron/间隔、时区、手动执行、持久化恢复、增量游标和幂等均为目标 |
 | 第三方消息推送 | 设计已完成，代码未实现 | 飞书/钉钉/企业微信至少接通一种；统一适配器、投递记录与失败重试均为目标 |
@@ -207,7 +207,7 @@ cd ..\frontend
 npm run build
 ```
 
-本次结果：后端 101 项通过，语法检查通过，前端构建通过。前端 `package.json` 当前只有 `dev`、`build`、`preview`，没有单元测试命令。工作流新增测试可用 `.\.venv\Scripts\python.exe -m pytest -q tests/test_business_workflow.py` 单独运行；这些测试不访问真实搜索引擎或 Ollama。
+本次结果：后端 107 项通过，语法检查通过，前端构建通过；商业资讯工作流专项 12 项通过。前端 `package.json` 当前只有 `dev`、`build`、`preview`，没有单元测试命令。工作流测试可用 `.\.venv\Scripts\python.exe -m pytest -q tests/test_business_workflow.py` 单独运行；这些测试不访问真实搜索引擎或 Ollama。
 
 ## 6. 已知风险与注意事项
 
@@ -220,8 +220,8 @@ npm run build
 7. 重跑种子采集前先停止后端，避免多进程同时写嵌入式 Chroma；`--replace` 会清理知识库 documents、chunks 和向量。
 8. `JWT_SECRET`、`MCP_API_KEY` 等开发占位值部署前必须更换；不要提交 `.env`。
 9. Skill Registry 与商业资讯工作流已有第一版，但当前聊天仍走原 RAG 编排；完整 Agent 多步循环尚未实现，不能把独立 Skill/工作流调用当作聊天已自动接入。
-10. `business_news` 是独立非流式接口，`conversation_id` 只关联运行记录，不创建聊天消息；人工节点能进入等待状态，但恢复和取消接口尚未提供。
-11. 工作流新增 6 项测试均为离线替身测试，真实百度/360、正文抓取入库与 Ollama 的端到端在线验收尚未执行。
+10. `business_news` 是独立非流式接口；传入本人 ACTIVE `conversation_id` 时读取最近 6 条历史并在成功后写入本轮消息，不传时无状态运行，不自动创建会话。人工节点能进入等待状态，但恢复和取消接口尚未提供。
+11. 当前相关性是明确指代、纯省略与词面 Dice 阈值组成的轻量规则，不是语义模型；复杂跨轮指代仍可能误判，应通过后续评测集验证。12 项工作流专项测试均为离线替身测试，真实百度/360、正文抓取入库与 Ollama 的端到端在线验收尚未执行。
 12. `cs_faq` 目前只有历史检索骨架。根据指导老师最新口径，传统 FAQ、订单、工单不再属于本期核心范围，不能把旧的“客服暂缓”记录继续当作当前需求。
 13. 当前超时控制针对只读搜索/检索 Skill；线程超时后无法强制终止。后续订阅修改和第三方推送等写操作必须增加幂等键和状态回查，不能在超时后直接重复写入或重复推送。
 14. 竞品、渠道、订阅、调度和第三方通知目前只有设计文档，没有实现代码、数据库表或真实平台验收；第三方 Webhook 是消息投递接口，不是搜索 API。
@@ -240,7 +240,7 @@ npm run build
 
 - [ ] 新机器按文档启动后端，`/health` 返回正常；
 - [ ] Ollama 模型和 BGE-M3 本地缓存可用；
-- [ ] 后端 101 项测试通过，语法检查与前端构建通过；
+- [ ] 后端 107 项测试通过，语法检查与前端构建通过；
 - [ ] 登录、新建会话、流式问答和来源展示可用；
 - [ ] USER 可查看并调用 `news_search` 和历史骨架 `cs_faq`，ADMIN 可注册、启停、回滚版本并查看调用审计；
 - [ ] `competitor_search` 与竞品分析工作流能按实体和维度生成带引用报告；
@@ -248,7 +248,9 @@ npm run build
 - [ ] 至少一种第三方平台收到真实分析报告，推送失败只重试投递且不泄露 Webhook/密钥；
 - [ ] 停用 Skill 后重启后端仍保持停用，重新启用后恢复；
 - [ ] MCP 工具列表、鉴权、知识库检索、Web 搜索、`skill_list` 和 `skill_invoke` 可用；
-- [ ] `GET /api/v1/workflows` 可见 `business_news`，详情版本为 `1.0.0`；
+- [ ] `GET /api/v1/workflows` 可见 `business_news`，详情版本为 `1.1.0`；
+- [ ] 同一会话中，“这家公司……”和“宁德时代呢”能携带历史并使用拼接检索词；切换到“请介绍一下百度”时只检索新问题且模型不接收旧历史；
+- [ ] 成功工作流运行后，既有会话增加本轮 user/assistant 消息并关联 `run_id`；失败、人工等待、归档或越权会话不产生异常写入；
 - [ ] 无搜索 API Key 时，百度爬虫返回原网页结果；百度失败后 360 能继续返回结果；
 - [ ] 完成一次 `business_news` 真实搜索、正文抓取入库、回查和 Ollama 引用回答，保存 `run_id` 与验证记录；
 - [ ] 无证据运行不调用模型，返回明确说明；失败运行保留节点错误，运行记录不能跨普通用户读取；
@@ -267,7 +269,7 @@ npm run build
 - MCP：新增 `skill_list`、`skill_invoke`，与 REST 共用 Registry；已有知识库和搜索工具保持不变。
 - 动态加载：`backend/app/skills/manifests/*.json` 在启动时登记；只允许加载已部署的 `app.skills.<module>:<function>`，API 不上传代码。
 - 状态保护：重启加载内置 manifest 不会把管理员停用的 Skill 重新启用；版本回滚只改变当前版本指针，不删除历史。
-- 测试：新增 `test_skill_registry.py`、`test_skill_api.py` 共 13 项，覆盖成功、失败、超时、权限、版本、重启状态、REST 和 MCP；该 Skill 阶段全量 95 项通过，最新 101 项结果见第 10 节。
+- 测试：新增 `test_skill_registry.py`、`test_skill_api.py` 共 13 项，覆盖成功、失败、超时、权限、版本、重启状态、REST 和 MCP；该 Skill 阶段全量 95 项通过，后续 101 项阶段结果见第 10 节，当前 107 项结果见第 12 节。
 
 ### 9.2 常用验收入口
 
@@ -470,3 +472,117 @@ MVP 不要求三个平台全部完成，只要求飞书、钉钉、企业微信�
 ### 11.5 当前状态与禁止误报
 
 本次只修改文档，没有修改 Python/Vue 代码、数据库模型或真实配置，没有重跑测试；现有代码最近一次结果仍为后端 101 项测试、语法检查和前端构建通过。竞品、渠道、订阅、调度、第三方推送及相关接口/表均为**设计目标、尚未实现**。接手人应先做 `business_news` 在线验收，再按第 7 节顺序开发，不得把本次文档更新描述成新功能已经上线。
+
+
+## 12. 商业资讯工作流短期记忆与相关性追问交接（2026-12-19 追加）
+
+### 12.1 原会话记忆与本次边界
+
+原 SSE `POST /api/v1/chat/stream` 在传入既有 `conversation_id` 时，已经会读取当前用户会话最近 6 条非空 user/assistant 消息，逆序恢复为时间正序后放入 RAG Prompt，每条历史最多 1500 字；但外部检索仍只使用当前 `question`，没有追问检索背景。本次没有修改这条已验收链路，也没有修改百度/360 搜索核心代码。
+
+独立 `business_news` 工作流此前只处理单条 `message`，`conversation_id` 仅关联 `workflow_runs`，既不读取历史，也不写入会话消息。本次将工作流升级为 `1.1.0`，补齐短期记忆、相关性追问和成功消息持久化；原 SSE 与独立工作流仍是两个入口，不表示聊天已自动路由到 Workflow。
+
+### 12.2 当前流程与相关性规则
+
+当前正式定义：`backend/app/workflows/definitions/business_news.json`。
+
+```text
+start
+→ memory
+→ retrieve（news_search，limit=3，ingest=true，max_retries=0）
+→ has_evidence
+→ answer（有证据，非流式 LLM，携带本次相关历史）
+→ end
+
+无证据：has_evidence → no_evidence，不调用回答模型。
+```
+
+`memory` 的规则如下：
+
+1. 只有传入 `conversation_id` 才读取历史，且必须属于当前用户；默认取最近 6 条非空 user/assistant 消息，按时间正序排列，每条最多 1500 字。
+2. “这家公司、该公司、上述、前者、它们”等明确指代，以及“继续、详细说说、还有呢、怎么样”等纯省略问题，视为依赖上一轮上下文。
+3. 其他候选追问先去掉“请介绍一下、请告诉我、请分析一下”等通用提问前缀，再与上一轮用户问题计算字符二元组 Dice 系数；分数不低于 0.35，并且长度较短或带“呢、那、怎么样”等追问语气时，才视为相关追问。通用句式相同但实体不同，不会仅因句式相似而拼接历史。
+4. 相关追问的实际检索词为“上一轮用户问题 + 当前追问”，最长 500 字；模型收到当前原问题和本次相关历史。独立完整问题即使与历史同主题，也不强行改写检索词。
+5. 无关新问题保持原始检索词，本次回答模型的历史为空；`state.nodes.memory.history` 仅作为运行审计保留加载窗口，不会传给模型。
+6. 当前是可解释的轻量规则，不额外调用 LLM，也不是语义相关性模型。复杂隐喻、多轮实体切换和无明示指代仍需要后续真实评测，必要时再引入受控的查询改写节点。
+
+`state.nodes.memory` 中关键字段：
+
+| 字段 | 含义 |
+|---|---|
+| `loaded_history_count` | 实际加载的最近消息条数，最多 6 |
+| `history_count` | 本次判断为相关并交给模型的历史条数 |
+| `history` / `model_history` | 审计用加载窗口 / 实际交给模型的历史 |
+| `search_query` | 实际交给 `news_search` 的检索词 |
+| `context_used` | 是否启用追问上下文 |
+| `relevance_score` / `relevance_reason` | 相关性分数及 `reference`、`lexical`、`independent_question` 等原因 |
+
+### 12.3 会话消息持久化规则
+
+工作流定义新增 `persist_conversation=true`：
+
+- 传入本人 ACTIVE 会话且运行成功时，将本轮 user/assistant 两条消息写入既有会话；无证据固定回答也是成功完成，应正常保存。
+- 助手消息保存实际引用、模型用量、`trace_id`，并在 `tool_calls` 摘要中记录 `workflow_id`、`run_id`、实际检索词和采用的历史条数。
+- 成功返回的 `state.conversation_messages` 包含 `user_message_id` 和 `assistant_message_id`；会话 `updated_at` 同步更新，原 `workflow_id` 为空时补为 `business_news`。
+- 不传 `conversation_id` 时仍可运行，但不读取历史、不创建会话、不写消息。
+- 失败、消息持久化异常或 `WAITING_HUMAN` 不写入半截问答。持久化异常会把运行状态改为 `FAILED`，并在 `state.errors` 记录 `conversation_persist`，不会假报成功。
+- 会话不存在或不属于当前用户返回 404/40401；归档会话返回 409/40901，运行尚未创建。
+
+带会话的追问示例：
+
+```http
+POST /api/v1/workflows/business_news/run
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{"message":"这家公司最近有哪些融资动态？","conversation_id":12}
+```
+
+如果上一轮用户问题是“介绍一下宁德时代”，本次实际检索词应为：
+
+```text
+介绍一下宁德时代 这家公司最近有哪些融资动态？
+```
+
+同一会话改用无关新问题：
+
+```json
+{"message":"请介绍一下百度","conversation_id":12}
+```
+
+实际检索词必须仍为“请介绍一下百度”，`context_used=false`、`history_count=0`，模型消息只包含 system 和当前 user，不包含宁德时代旧问答。
+
+### 12.4 本次代码与测试文件
+
+- `backend/app/workflows/memory.py`：新增短期历史加载、相关性判断、追问检索背景和会话消息持久化。
+- `backend/app/workflows/definition.py`：新增 `memory` 节点、`max_messages` 和 `persist_conversation` 定义契约及校验。
+- `backend/app/workflows/engine.py`：接入记忆节点、相关历史 Prompt、会话状态校验和成功消息落库；持久化失败以 `FAILED` 保存。
+- `backend/app/workflows/definitions/business_news.json`：版本升级为 `1.1.0`，插入 `memory`，检索参数改用 `${nodes.memory.search_query}`。
+- `backend/tests/test_business_workflow.py`：按节点 ID 修改测试定义，新增相关追问、无关话题切换、通用句式新实体、历史窗口、消息落库、归档与越权会话测试。
+- `README.md`、`backend/README.md`、`docs/api.md`、`docs/architecture.md`、`docs/scope.md`、`docs/thesis-outline.md`、`docs/handoff.md`：同步当前接口、实现边界、论文写作要点与验收清单。
+
+旧 `1.0.0` 版本记录由既有版本注册机制弃用，启动时注册 `1.1.0`；没有新增数据库表或修改 360 搜索、原 SSE、前端业务代码。
+
+### 12.5 本次实际验证
+
+在 `backend` 目录使用项目虚拟环境执行：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q tests/test_business_workflow.py
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m compileall -q app tests
+```
+
+实际结果：
+
+```text
+12 passed（商业资讯工作流专项）
+107 passed（后端全量）
+compileall 通过
+```
+
+在 `frontend` 目录执行 `npm run build`，Vite 生产构建通过。测试中的搜索与模型均为离线替身，未访问真实百度、360 或 Ollama；因此只能声称相关追问、话题隔离、持久化和回归测试通过，不能声称真实在线端到端验收已经完成。
+
+### 12.6 接手后的下一步
+
+先做一次 `business_news 1.1.0` 的真实在线验收：创建会话，先问完整公司问题，再问“这家公司最近有哪些融资动态？”，随后切换到无关公司问题。保存三次 `run_id`、记忆节点状态、实际检索词、引用、消息记录和错误信息，确认相关追问、话题隔离、搜索入库、Ollama 回答和消息落库同时成立。搜索遇到验证码或访问异常时应冷却后低频复测，不绕过风控；在线验收完成后再推进 `competitor_search` 与 `competitor_analysis`。

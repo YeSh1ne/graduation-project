@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import json
 import uuid
 from pathlib import Path
@@ -10,9 +9,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.errors import AppError
-from app.core.security import create_access_token
 from app.db import SessionLocal, init_db
-from app.db.models import ToolCall, User
+from app.db.models import Conversation, Message, ToolCall, User
 from app.main import app
 from app.rag.orchestrator import SearchOutcome
 from app.rag.retriever import RetrievedChunk
@@ -56,6 +54,33 @@ def user() -> User:
         db.commit()
         db.refresh(row)
         return row
+
+
+def _conversation(
+    user_id: int,
+    messages: list[tuple[str, str]] | None = None,
+    *,
+    status: str = "ACTIVE",
+) -> int:
+    with SessionLocal() as db:
+        conversation = Conversation(
+            user_id=user_id,
+            title="商业资讯测试会话",
+            scene="BUSINESS_INFO",
+            status=status,
+        )
+        db.add(conversation)
+        db.flush()
+        for role, content in messages or []:
+            db.add(
+                Message(
+                    conversation_id=conversation.id,
+                    role=role,
+                    content=content,
+                )
+            )
+        db.commit()
+        return conversation.id
 
 
 def _chunk() -> RetrievedChunk:
@@ -116,6 +141,8 @@ def test_business_news_workflow_ingests_answers_and_links_audit(monkeypatch, use
     assert result["state"]["answer"] == "某企业完成融资。[1]"
     assert result["state"]["citations"][0]["title"] == "人工智能融资资讯"
     assert result["state"]["nodes"]["answer"]["usage"]["prompt_tokens"] == 20
+    assert result["state"]["nodes"]["memory"]["history_count"] == 0
+    assert result["state"]["nodes"]["memory"]["context_used"] is False
     assert captured == {"query": "最近人工智能融资事件", "max_pages": 3}
 
     with SessionLocal() as db:
@@ -170,7 +197,8 @@ def test_workflow_failure_is_persisted_and_owner_isolated(monkeypatch, user) -> 
 def test_workflow_retries_only_when_configured(monkeypatch, user) -> None:
     definition = json.loads(DEFINITION.read_text(encoding="utf-8"))
     definition["workflow_id"] = "retry_test"
-    definition["nodes"][1]["max_retries"] = 1
+    nodes = {node["id"]: node for node in definition["nodes"]}
+    nodes["retrieve"]["max_retries"] = 1
     register_definition(definition)
     attempts = []
 
@@ -205,13 +233,190 @@ def test_workflow_retries_only_when_configured(monkeypatch, user) -> None:
 
 def test_workflow_definition_rejects_cycle() -> None:
     definition = json.loads(DEFINITION.read_text(encoding="utf-8"))
-    definition["nodes"][0]["next"] = "has_evidence"
-    definition["nodes"][2]["on_true"] = "has_evidence"
-    definition["nodes"][2]["on_false"] = "no_evidence"
+    nodes = {node["id"]: node for node in definition["nodes"]}
+    nodes["start"]["next"] = "has_evidence"
+    nodes["has_evidence"]["on_true"] = "has_evidence"
+    nodes["has_evidence"]["on_false"] = "no_evidence"
     # 删除 answer/end 后会形成不可达节点；只需确认定义不会进入执行器。
     with pytest.raises(AppError) as caught:
         parse_definition(definition)
     assert caught.value.code == 40006
+
+
+@pytest.mark.parametrize(
+    ("follow_up", "reason"),
+    [
+        ("这家公司最近有哪些融资动态？", "reference"),
+        ("宁德时代呢", "lexical"),
+    ],
+)
+def test_related_follow_up_uses_history_and_persists_turn(
+    monkeypatch, user, follow_up, reason
+) -> None:
+    conversation_id = _conversation(
+        user.id,
+        [
+            ("user", "介绍一下宁德时代"),
+            ("assistant", "宁德时代是一家新能源科技企业。"),
+        ],
+    )
+    captured = {}
+
+    def fake_ingest(query, max_pages=3):
+        captured["query"] = query
+        return _outcome()
+
+    def fake_llm(self, messages):
+        captured["messages"] = messages
+        return LLMCompletion(content="这是追问回答。[1]", prompt_tokens=30, completion_tokens=9)
+
+    monkeypatch.setattr("app.skills.news_search.search_and_ingest", fake_ingest)
+    monkeypatch.setattr(LLMGateway, "complete_chat", fake_llm)
+
+    result = run_workflow(
+        "business_news",
+        message=follow_up,
+        user_id=user.id,
+        conversation_id=conversation_id,
+        trace_id="memory-trace",
+    )
+
+    assert result["status"] == "SUCCEEDED"
+    memory = result["state"]["nodes"]["memory"]
+    assert memory["history_count"] == 2
+    assert memory["loaded_history_count"] == 2
+    assert memory["context_used"] is True
+    assert memory["relevance_reason"] == reason
+    assert captured["query"] == f"介绍一下宁德时代 {follow_up}"
+    assert [item["role"] for item in captured["messages"]] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert captured["messages"][1]["content"] == "介绍一下宁德时代"
+    assert captured["messages"][-1]["content"] == follow_up
+
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.id)
+        ).all()
+        assert len(rows) == 4
+        assert rows[-2].content == follow_up
+        assert rows[-1].content == "这是追问回答。[1]"
+        assert rows[-1].prompt_tokens == 30
+        assert rows[-1].tool_calls[0]["run_id"] == result["run_id"]
+        assert rows[-1].tool_calls[0]["search_query"] == captured["query"]
+        assert rows[-1].trace_id == "memory-trace"
+        assert result["state"]["conversation_messages"] == {
+            "user_message_id": rows[-2].id,
+            "assistant_message_id": rows[-1].id,
+        }
+
+
+@pytest.mark.parametrize("question", ["百度最新财报说了什么", "请介绍一下百度"])
+def test_unrelated_new_question_does_not_reuse_history(
+    monkeypatch, user, question
+) -> None:
+    conversation_id = _conversation(
+        user.id,
+        [
+            ("user", "介绍一下宁德时代"),
+            ("assistant", "宁德时代是一家新能源科技企业。"),
+        ],
+    )
+    captured = {}
+
+    def fake_ingest(query, max_pages=3):
+        captured["query"] = query
+        return _outcome()
+
+    def fake_llm(self, messages):
+        captured["messages"] = messages
+        return LLMCompletion(content="这是百度的新回答。[1]")
+
+    monkeypatch.setattr("app.skills.news_search.search_and_ingest", fake_ingest)
+    monkeypatch.setattr(LLMGateway, "complete_chat", fake_llm)
+
+    result = run_workflow(
+        "business_news",
+        message=question,
+        user_id=user.id,
+        conversation_id=conversation_id,
+    )
+
+    assert result["status"] == "SUCCEEDED"
+    memory = result["state"]["nodes"]["memory"]
+    assert memory["loaded_history_count"] == 2
+    assert memory["history_count"] == 0
+    assert memory["model_history"] == []
+    assert memory["context_used"] is False
+    assert memory["relevance_reason"] == "independent_question"
+    assert captured["query"] == question
+    assert [item["role"] for item in captured["messages"]] == ["system", "user"]
+    assert captured["messages"][-1]["content"] == question
+
+
+def test_memory_loads_only_latest_six_messages_in_order(monkeypatch, user) -> None:
+    previous = []
+    for index in range(1, 5):
+        previous.extend([("user", f"问题{index}"), ("assistant", f"回答{index}")])
+    conversation_id = _conversation(user.id, previous)
+    monkeypatch.setattr(
+        "app.skills.news_search.search_and_ingest",
+        lambda *args, **kwargs: _outcome(False),
+    )
+
+    result = run_workflow(
+        "business_news",
+        message="请提供宏观经济最新政策",
+        user_id=user.id,
+        conversation_id=conversation_id,
+    )
+
+    assert result["status"] == "SUCCEEDED"
+    memory = result["state"]["nodes"]["memory"]
+    assert memory["loaded_history_count"] == 6
+    assert [item["content"] for item in memory["history"]] == [
+        "问题2",
+        "回答2",
+        "问题3",
+        "回答3",
+        "问题4",
+        "回答4",
+    ]
+    assert result["state"]["current_node"] == "no_evidence"
+    with SessionLocal() as db:
+        count = db.scalars(
+            select(Message).where(Message.conversation_id == conversation_id)
+        ).all()
+        assert len(count) == 10
+
+
+def test_workflow_rejects_archived_and_other_users_conversations(user) -> None:
+    archived_id = _conversation(user.id, status="ARCHIVED")
+    with pytest.raises(AppError) as archived:
+        run_workflow(
+            "business_news",
+            message="归档会话不应运行",
+            user_id=user.id,
+            conversation_id=archived_id,
+        )
+    assert archived.value.status_code == 409
+    assert archived.value.code == 40901
+
+    owned_id = _conversation(user.id)
+    with pytest.raises(AppError) as other_user:
+        run_workflow(
+            "business_news",
+            message="越权会话不应运行",
+            user_id=user.id + 10000,
+            conversation_id=owned_id,
+        )
+    assert other_user.value.status_code == 404
+    assert other_user.value.code == 40401
 
 
 def test_workflow_rest_run_and_run_history(monkeypatch) -> None:

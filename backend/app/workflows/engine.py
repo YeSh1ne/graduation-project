@@ -16,6 +16,11 @@ from app.services.citations import select_used_citations
 from app.services.llm_gateway import LLMGateway
 from app.skills.base import SkillContext
 from app.skills.registry import invoke_skill
+from app.workflows.memory import (
+    build_conversational_context,
+    load_short_term_memory,
+    persist_conversation_turn,
+)
 from app.workflows.registry import get_workflow_run, run_dict
 
 _MAX_STEPS = 50
@@ -106,6 +111,27 @@ def _execute_node(
     node_type = node["type"]
     if node_type == "start":
         return {}, node["next"], "RUNNING"
+    if node_type == "memory":
+        history = load_short_term_memory(
+            state["input"].get("conversation_id"),
+            user_id=user_id,
+            max_messages=node["max_messages"],
+        )
+        context = build_conversational_context(state["input"]["message"], history)
+        return (
+            {
+                "history": history,
+                "model_history": context["history"],
+                "history_count": len(context["history"]),
+                "loaded_history_count": len(history),
+                "search_query": context["search_query"],
+                "context_used": context["context_used"],
+                "relevance_score": context["relevance_score"],
+                "relevance_reason": context["relevance_reason"],
+            },
+            node["next"],
+            "RUNNING",
+        )
     if node_type == "condition":
         output, target = _condition_target(node, state)
         return output, target, "RUNNING"
@@ -132,6 +158,7 @@ def _execute_node(
         messages = build_rag_messages(
             state["input"]["message"],
             chunks,
+            history=state["nodes"].get("memory", {}).get("model_history", []),
             search_errors=source.get("result", {}).get("errors", []),
         )
         completion = LLMGateway().complete_chat(messages)
@@ -202,9 +229,12 @@ def run_workflow(
             conversation = db.get(Conversation, conversation_id)
             if conversation is None or conversation.user_id != user_id:
                 raise AppError(404, 40401, "会话不存在")
+            if conversation.status != "ACTIVE":
+                raise AppError(409, 40901, "会话已归档，不能继续对话")
+        persist_conversation = bool(version.definition.get("persist_conversation", False))
         state: dict[str, Any] = {
             "workflow_id": workflow_id,
-            "input": {"message": message},
+            "input": {"message": message, "conversation_id": conversation_id},
             "current_node": "start",
             "nodes": {},
             "answer": "",
@@ -275,6 +305,28 @@ def run_workflow(
             return get_workflow_run(run_id, user_id=user_id, admin=True)
         if status == "SUCCEEDED":
             state["current_node"] = current
+            if persist_conversation and conversation_id is not None:
+                memory = state["nodes"].get("memory", {})
+                try:
+                    state["conversation_messages"] = persist_conversation_turn(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        workflow_id=workflow_id,
+                        run_id=run_id,
+                        message=message,
+                        answer=state["answer"],
+                        citations=state["citations"],
+                        usage=state.get("usage"),
+                        search_query=memory.get("search_query", message),
+                        history_count=memory.get("history_count", 0),
+                        trace_id=trace_id,
+                    )
+                except Exception as exc:
+                    state["errors"].append(
+                        {"node": "conversation_persist", "error": str(exc)[:2000]}
+                    )
+                    _save_run(run_id, state, "FAILED", finished=True)
+                    return get_workflow_run(run_id, user_id=user_id, admin=True)
             _save_run(run_id, state, status, finished=True)
             return get_workflow_run(run_id, user_id=user_id, admin=True)
         current = following

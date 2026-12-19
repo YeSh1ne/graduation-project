@@ -93,10 +93,10 @@ FastAPI + Uvicorn 可以直接在 Windows 上运行，不需要 Linux 或 WSL2�
 
 ### 商业资讯工作流（2026-12-19）
 
-- 已新增 `business_news` 工作流及 `workflows`、`workflow_versions`、`workflow_runs` 持久化表，支持定义/版本注册、条件分支、节点重试、人工等待状态、失败记录和运行历史查询。
-- 节点固定为 `start → retrieve → has_evidence → answer → end`。`retrieve` 调用 `news_search(limit=3, ingest=true)`，完成百度/360 搜索、正文抓取、去重入库与回查；无证据时进入 `no_evidence`，不调用模型。
-- 登录后调用 `POST /api/v1/workflows/business_news/run`，请求体为 `{"message":"最近人工智能融资事件","conversation_id":null}`；返回 `run_id`、节点状态、回答、实际引用、用量和错误信息，可通过 `/api/v1/workflow-runs/{run_id}` 回查。
-- 这是独立非流式接口，不改动原 `/chat/stream`。`conversation_id` 仅用于关联运行记录，不会自动创建聊天消息；真实搜索与 Ollama 在线端到端验收尚待执行。详见 [docs/handoff.md](docs/handoff.md)。
+- `business_news` 当前版本为 `1.1.0`，并使用 `workflows`、`workflow_versions`、`workflow_runs` 持久化定义、版本和运行记录，支持条件分支、节点重试、人工等待状态、失败记录和运行历史查询。
+- 节点为 `start → memory → retrieve → has_evidence → answer → end`。`memory` 读取当前用户会话最近 6 条非空问答，通过明确指代和词面相关性识别追问；相关追问携带历史并拼接检索背景，无关新问题不使用旧历史。`retrieve` 调用 `news_search(limit=3, ingest=true)`，完成百度/360 搜索、正文抓取、去重入库与回查；无证据时进入 `no_evidence`，不调用模型。
+- 登录后调用 `POST /api/v1/workflows/business_news/run`，请求体为 `{"message":"这家公司最近有哪些融资动态？","conversation_id":12}`；返回 `run_id`、记忆与节点状态、回答、实际引用、用量和错误信息，可通过 `/api/v1/workflow-runs/{run_id}` 回查。
+- 这是独立非流式接口，不改动原 `/chat/stream`。传入本人有效 `conversation_id` 时，成功运行会写入本轮 user/assistant 消息；不传时保持无状态，不自动创建会话。真实搜索与 Ollama 在线端到端验收尚待执行。详见 [docs/handoff.md](docs/handoff.md)。
 
 前端已实现最小登录/注册和聊天页面。后端保持运行时，另开一个终端：
 
@@ -116,4 +116,4 @@ npm run dev
 
 1. 12 月关卡进展：数据源试点已完成（200 篇真实资讯、1803 个切片可检索）；论文目录初稿与 48 条参考文献工作稿已完成并逐条核验（见 `docs/thesis-outline.md`、`docs/references.md`、`docs/reference-verification.md`）；评测集尚未建立。
 2. 第一版 RAG 垂直切片已在 SQLite + 本地 Chroma + Ollama 上跑通，JWT、会话接口和最小登录聊天页已完成；后续补端到端异常处理、评测集与更完整的会话管理。
-3. Skill Registry 第一版与商业资讯工作流第一版已完成，后端 101 项测试、语法检查和前端构建通过；下一阶段：商业资讯在线验收 → `competitor_search` 与竞品分析工作流 → 渠道分析 → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 评测与额度/Redis。新增竞品、渠道、订阅和推送目前只有设计文档，尚未实现。
+3. Skill Registry 与商业资讯工作流 `1.1.0` 已完成离线验证，后端 107 项测试、语法检查和前端构建通过；下一阶段：商业资讯在线验收 → `competitor_search` 与竞品分析工作流 → 渠道分析 → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 评测与额度/Redis。新增竞品、渠道、订阅和推送目前只有设计文档，尚未实现。
