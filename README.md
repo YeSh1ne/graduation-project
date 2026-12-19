@@ -27,7 +27,7 @@
 
 ## 已确认的关键决策
 
-- 业务口径（2026-12-19 指导老师澄清）：保留任务书名称，但“客户服务”指面向企业的**商业信息与分析服务**，核心为商业资讯、竞品分析、渠道分析、用户订阅、定时触发和飞书/钉钉/企业微信消息推送；不再把 FAQ、订单、工单和转人工作为本期必做内容。新增能力目前均为设计目标，尚未实现。
+- 业务口径（2026-12-19 指导老师澄清）：保留任务书名称，但“客户服务”指面向企业的**商业信息与分析服务**，核心为商业资讯、竞品分析、渠道分析、用户订阅、定时触发和飞书/钉钉/企业微信消息推送；不再把 FAQ、订单、工单和转人工作为本期必做内容。订阅摘要推送后端 MVP 与前端订阅页均已实现，当前支持百度/360 增量检索、间隔/cron 调度、飞书机器人 Webhook 和投递重试；真实飞书在线验收及竞品/渠道分析尚未完成。
 - 技术路线：**Python 单栈**（FastAPI + Uvicorn + SQLAlchemy + MySQL + Redis + Chroma）；当前开发/演示阶段先使用 SQLite，接通额度和限流阶段再切回 MySQL/Redis。
 - 本地模型：Ollama + Qwen3.5-9B（Q4_K_M，必要时降级 Qwen3.5-4B）；外部 API 可用 Qwen3.8-Flash/Max 做对比或评审；Embedding 使用 BAAI/bge-m3（CPU），重排留到后续阶段。
 - 不接入真实支付：只做 Token 余额、流水、预扣/结算/回滚与模拟充值。
@@ -50,7 +50,7 @@ backend/                 FastAPI 后端（最小骨架已建立）
     mcp_server/          MCP 服务
     eval/                评测脚本与数据集
   tests/
-frontend/                Vue 3 + Vite 前端（登录/聊天页已实现）
+frontend/                Vue 3 + Vite 前端（登录/聊天/订阅页已实现）
 docs/                    设计文档
 data/                    原始快照、处理结果与向量库（不提交 Git）
 ```
@@ -87,7 +87,7 @@ FastAPI + Uvicorn 可以直接在 Windows 上运行，不需要 Linux 或 WSL2�
 
 ### Skill Registry（2026-12-19）
 
-- 已实现 manifest 注册、版本切换/回滚、启停、权限、JSON Schema 输入输出校验、超时和 `tool_calls` 审计；代码已有 `news_search` 和历史实验骨架 `cs_faq`。
+- 已实现 manifest 注册、版本切换/回滚、启停、权限、JSON Schema 输入输出校验、超时和 `tool_calls` 审计；代码已有 `news_search`、`subscription_search` 和历史实验骨架 `cs_faq`。
 - REST 路径为 `/api/v1/skills`，管理操作需要 ADMIN；MCP 通过 `skill_list`、`skill_invoke` 动态发现和调用已启用 Skill。
 - 当前尚未接入完整 Agent 工具循环。新核心规划为 `news_search`、`competitor_search`、`channel_search`，分析报告由竞品/渠道工作流完成；传统 FAQ、订单、工单不再作为本期必做内容。
 
@@ -96,9 +96,14 @@ FastAPI + Uvicorn 可以直接在 Windows 上运行，不需要 Linux 或 WSL2�
 - `business_news` 当前版本为 `1.1.0`，并使用 `workflows`、`workflow_versions`、`workflow_runs` 持久化定义、版本和运行记录，支持条件分支、节点重试、人工等待状态、失败记录和运行历史查询。
 - 节点为 `start → memory → retrieve → has_evidence → answer → end`。`memory` 读取当前用户会话最近 6 条非空问答，通过明确指代和词面相关性识别追问；相关追问携带历史并拼接检索背景，无关新问题不使用旧历史。`retrieve` 调用 `news_search(limit=3, ingest=true)`，完成百度/360 搜索、正文抓取、去重入库与回查；无证据时进入 `no_evidence`，不调用模型。
 - 登录后调用 `POST /api/v1/workflows/business_news/run`，请求体为 `{"message":"这家公司最近有哪些融资动态？","conversation_id":12}`；返回 `run_id`、记忆与节点状态、回答、实际引用、用量和错误信息，可通过 `/api/v1/workflow-runs/{run_id}` 回查。
-- 这是独立非流式接口，不改动原 `/chat/stream`。传入本人有效 `conversation_id` 时，成功运行会写入本轮 user/assistant 消息；不传时保持无状态，不自动创建会话。真实搜索与 Ollama 在线端到端验收尚待执行。详见 [docs/handoff.md](docs/handoff.md)。
+- 这是独立非流式接口，不改动原 `/chat/stream`。传入本人有效 `conversation_id` 时，成功运行会写入本轮 user/assistant 消息；不传时保持无状态，不自动创建会话。用户已于 2026-12-19 确认真实搜索与 Ollama 在线端到端验收通过。详见 [docs/handoff.md](docs/handoff.md)。
 
-前端已实现最小登录/注册和聊天页面。后端保持运行时，另开一个终端：
+### 商业订阅与飞书投递（后端 MVP，2026-12-19）
+
+- 已实现订阅创建/修改/停用、interval/cron 时区调度、立即执行、运行记录、失败投递重试、15 秒数据库轮询和飞书自定义机器人投递；投递配置用 Fernet 加密保存并只返回掩码。
+- 当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`，调度器只允许单后端实例运行；真实飞书投递、真实 15 秒调度与重启恢复尚未验收，`subscription_manage`/`notification_push` Skill 尚未实现；前端订阅页已实现，可从侧栏“订阅推送”进入，完成创建/编辑/启停/立即执行和记录查看。接口与字段见 [docs/api.md](docs/api.md) 第 2.7 节，验收步骤和已知风险见 [docs/handoff.md](docs/handoff.md) 第 14、15 节。
+
+前端已实现最小登录/注册、聊天页面和订阅推送页面。登录后可点击侧栏“订阅推送”创建/编辑/启停订阅、立即执行、查看运行与投递记录，并重试失败投递。后端保持运行时，另开一个终端：
 
 ```powershell
 cd frontend
@@ -116,4 +121,4 @@ npm run dev
 
 1. 12 月关卡进展：数据源试点已完成（200 篇真实资讯、1803 个切片可检索）；论文目录初稿与 48 条参考文献工作稿已完成并逐条核验（见 `docs/thesis-outline.md`、`docs/references.md`、`docs/reference-verification.md`）；评测集尚未建立。
 2. 第一版 RAG 垂直切片已在 SQLite + 本地 Chroma + Ollama 上跑通，JWT、会话接口和最小登录聊天页已完成；后续补端到端异常处理、评测集与更完整的会话管理。
-3. Skill Registry 与商业资讯工作流 `1.1.0` 已完成离线验证，后端 107 项测试、语法检查和前端构建通过；下一阶段：商业资讯在线验收 → `competitor_search` 与竞品分析工作流 → 渠道分析 → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 评测与额度/Redis。新增竞品、渠道、订阅和推送目前只有设计文档，尚未实现。
+3. 后端 115 项测试通过（含订阅专项 8 项），语法检查和前端生产构建通过；Skill Registry、商业资讯工作流 `1.1.0`、订阅摘要推送后端 MVP 和订阅前端页均已完成验证。下一阶段：先完成订阅的真实飞书投递与真实调度/重启验收 → `subscription_manage`/`notification_push` Skill 与 Agent 多步工具循环 → 评测与额度/Redis。竞品/渠道分析当前仅保留设计，按指导老师最新口径不再作为当前必要交付；不得把设计写成已实现成果。

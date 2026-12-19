@@ -1,0 +1,45 @@
+{
+  "skill_id": "subscription_search",
+  "name": "订阅增量资讯搜索",
+  "version": "1.0.1",
+  "description": "通过百度、360 爬虫搜索并抓取商业资讯，排除已成功推送的文档后返回增量证据。",
+  "entry": "app.skills.subscription_search:run",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string", "minLength": 2, "maxLength": 500},
+      "exclude_document_ids": {
+        "type": "array",
+        "maxItems": 500,
+        "items": {"type": "integer", "minimum": 1},
+        "default": []
+      },
+      "lookback_days": {"type": "integer", "minimum": 1, "maximum": 365, "default": 7},
+      "limit": {"type": "integer", "minimum": 1, "maximum": 3, "default": 3}
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string"},
+      "mode": {"type": "string"},
+      "count": {"type": "integer", "minimum": 0},
+      "results": {"type": "array", "items": {"type": "object"}},
+      "document_ids": {"type": "array", "items": {"type": "integer"}},
+      "search_results": {"type": "integer", "minimum": 0},
+      "ingested_documents": {"type": "integer", "minimum": 0},
+      "errors": {"type": "array", "items": {"type": "string"}}
+    },
+    "required": ["query", "mode", "count", "results", "document_ids", "search_results", "ingested_documents", "errors"],
+    "additionalProperties": false
+  },
+  "permissions": ["news:search"],
+  "data_scope": "public",
+  "timeout_seconds": 120,
+  "enabled": true,
+  "examples": [
+    {"arguments": {"query": "淘宝商家规则最新变化", "exclude_document_ids": [12, 45]}}
+  ]
+}

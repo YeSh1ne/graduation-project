@@ -60,6 +60,38 @@
           </button>
         </div>
 
+        <router-link class="subscription-entry" :to="{ name: 'subscriptions' }">
+          <span class="subscription-entry-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
+              <path d="M10 21h4" />
+            </svg>
+          </span>
+          <span class="subscription-entry-copy">
+            <strong>订阅推送</strong>
+            <small>定时摘要 · 飞书机器人</small>
+          </span>
+          <svg
+            class="subscription-entry-arrow"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </router-link>
+
         <div class="session-label-row">
           <p class="sidebar-label">最近会话</p>
           <span class="session-count">{{ sessions.length }}</span>
@@ -87,9 +119,7 @@
                 @click="selectSession(session.id)"
               >
                 <span class="session-title">{{ session.title || '新会话' }}</span>
-                <span class="session-meta">
-                  {{ sceneLabel(session.scene) }} · {{ formatCompactTime(session.updated_at) }}
-                </span>
+                <span class="session-meta">{{ formatCompactTime(session.updated_at) }}</span>
               </button>
               <button
                 type="button"
@@ -243,19 +273,7 @@
 
         <footer class="composer-area">
           <form class="composer" @submit.prevent="submitMessage">
-            <div class="composer-top">
-              <label class="scene-select">
-                <span class="sr-only">选择场景</span>
-                <select
-                  v-model="selectedScene"
-                  :disabled="streaming || messagesLoading"
-                  aria-label="选择场景"
-                >
-                  <option v-for="scene in SCENES" :key="scene.value" :value="scene.value">
-                    {{ scene.label }}
-                  </option>
-                </select>
-              </label>
+            <div v-if="streaming" class="composer-top">
               <span v-if="streaming" class="stop-hint">正在生成，可随时停止。</span>
             </div>
 
@@ -324,7 +342,7 @@ import ChatMessage from '../components/ChatMessage.vue'
 import { streamChat } from '../api/chat'
 import { sessionsApi } from '../api/sessions'
 import { auth, logoutUser } from '../stores/auth'
-import { SCENES, formatCompactTime, formatDateTime, sceneLabel } from '../utils/format'
+import { formatCompactTime, formatDateTime } from '../utils/format'
 
 const router = useRouter()
 
@@ -333,7 +351,6 @@ const sessionsLoading = ref(false)
 const activeSessionId = ref(null)
 const messages = ref([])
 const messagesLoading = ref(false)
-const selectedScene = ref('AUTO')
 const draft = ref('')
 const streaming = ref(false)
 const sidebarOpen = ref(false)
@@ -368,9 +385,9 @@ const pageTitle = computed(() => activeSession.value?.title || '新的对话')
 
 const headerSubtitle = computed(() => {
   if (activeSession.value) {
-    return `${sceneLabel(activeSession.value.scene)} · 更新于 ${formatDateTime(activeSession.value.updated_at)}`
+    return `更新于 ${formatDateTime(activeSession.value.updated_at)}`
   }
-  return '选择场景开始提问，回答会附带知识库引用'
+  return '直接提问，回答会附带知识库引用'
 })
 
 const statusLabel = computed(() => {
@@ -498,8 +515,6 @@ async function selectSession(conversationId, { force = false } = {}) {
   activeSessionId.value = conversationId
   sidebarOpen.value = false
   errorMessage.value = ''
-  const session = sessions.value.find((item) => item.id === conversationId)
-  selectedScene.value = session?.scene || 'AUTO'
   await loadMessages(conversationId)
   focusComposer()
 }
@@ -508,7 +523,6 @@ function createSession() {
   if (busy.value) return
   activeSessionId.value = null
   messages.value = []
-  selectedScene.value = 'AUTO'
   draft.value = ''
   errorMessage.value = ''
   sidebarOpen.value = false
@@ -529,7 +543,6 @@ async function archiveSession(session) {
     if (activeSessionId.value === session.id) {
       activeSessionId.value = null
       messages.value = []
-      selectedScene.value = 'AUTO'
       errorMessage.value = ''
     }
     sidebarOpen.value = false
@@ -620,7 +633,6 @@ async function sendQuestion(rawText) {
     await streamChat(
       {
         conversation_id: activeSessionId.value,
-        scene: selectedScene.value,
         message: text,
         workflow_id: null,
         client_request_id: createTempKey('client'),
@@ -828,6 +840,68 @@ onBeforeUnmount(() => {
 
 .sidebar-actions {
   margin-top: 22px;
+}
+
+.subscription-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 11px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  text-decoration: none;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.subscription-entry:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.subscription-entry-icon {
+  display: grid;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 9px;
+  background: rgba(115, 146, 255, 0.26);
+  color: #c7d5ff;
+}
+
+.subscription-entry-icon svg,
+.subscription-entry-arrow {
+  width: 16px;
+  height: 16px;
+}
+
+.subscription-entry-copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.subscription-entry-copy strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.subscription-entry-copy small {
+  color: rgba(255, 255, 255, 0.56);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.subscription-entry-arrow {
+  flex: none;
+  color: rgba(255, 255, 255, 0.42);
 }
 
 .new-session-button {
@@ -1409,45 +1483,6 @@ onBeforeUnmount(() => {
   gap: 10px;
   margin-bottom: 5px;
   padding: 0 2px;
-}
-
-.scene-select {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.scene-select::after {
-  content: '▾';
-  position: absolute;
-  right: 9px;
-  color: #5c78cc;
-  font-size: 10px;
-  pointer-events: none;
-}
-
-.scene-select select {
-  padding: 5px 25px 5px 9px;
-  border: 1px solid #e3eaff;
-  border-radius: 999px;
-  outline: none;
-  background: #f2f6ff;
-  color: #3c5bc6;
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.4;
-  appearance: none;
-  cursor: pointer;
-}
-
-.scene-select select:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.scene-select select:focus-visible {
-  border-color: #9eb4ff;
-  box-shadow: 0 0 0 3px rgba(47, 91, 234, 0.1);
 }
 
 .stop-hint {

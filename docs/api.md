@@ -1,11 +1,11 @@
 # 接口约定（REST / SSE / MCP）
 
-> 版本：v1.5　日期：2026-12-19  
-> 设计调整：“客户服务”按指导老师说明改为商业信息、竞品/渠道分析与订阅推送；新增订阅接口均为未实现目标  
+> 版本：v1.6　日期：2026-12-19  
+> 当前调整：订阅摘要推送后端 MVP 与前端订阅页已实现；竞品/渠道分析暂缓  
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
-> 实现状态（2026-12-19）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry 第一版，以及独立非流式的 `business_news` 商业资讯工作流；检索已加入阈值过滤和同文档/同链接去重，引用只展示回答正文实际引用的来源；每轮按问题类型和知识库强阈值（默认 0.66）判断是否重新检索：商品问题强制搜索，商品发现类走通用搜索，具体商品走平台适配，平台无结果或非商品问题未强命中时只调用百度、360 搜索引擎爬虫（百度优先、360 兜底），抓取公开网页、入库并回查；普通抓取失败时可按配置使用本机 Edge/Chrome 无头浏览器渲染，仍失败再回退搜索摘要；工具调用摘要写入消息 `tool_calls`。搜索失败会在 Prompt 中体现，不伪装成“没有相关资料”。原聊天接口尚未自动路由到 Registry/Workflow，`workflow_id`、`client_request_id` 暂不生效，其 `run_id` 仍为 `null`；独立工作流运行接口会返回真实 `run_id`。当前仍无额度/Redis 和完整 Agent 多步工具循环，其余接口为后续目标。
+> 实现状态（2026-12-19）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry、独立非流式的 `business_news 1.1.0` 商业资讯工作流，以及 `subscription_digest 1.0.0` 订阅摘要后端 MVP。订阅部分包含 `subscription_search`、三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录和失败重投；真实飞书在线验收尚未完成；前端订阅页已实现（`/subscriptions`）。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；搜索失败会显式体现，不伪装成“没有相关资料”。原聊天接口尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流运行接口返回真实 `run_id`。当前仍无额度/Redis 和完整 Agent 多步工具循环，其余接口为后续目标。
 
 ## 1. 通用约定
 
@@ -229,30 +229,68 @@ data: {"code": 50201, "message": "模型服务暂时不可用", "trace_id": "8f1
 
 注册请求示例：
 
+以下为 `competitor_search 1.0.0` 的**设计契约，尚未实现或注册**：
+
 ```json
 {
   "skill_id": "competitor_search",
   "name": "竞品公开信息检索",
   "version": "1.0.0",
-  "description": "按竞品实体、时间范围和分析维度检索公开证据。",
+  "description": "按竞品实体、时间范围和分析维度检索公开证据，不生成最终报告。",
   "entry": "app.skills.competitor_search:run",
   "input_schema": {
     "type": "object",
     "properties": {
-      "competitors": { "type": "array", "items": { "type": "string" } },
-      "time_range": { "type": "string" },
-      "dimensions": { "type": "array", "items": { "type": "string" } },
-      "limit": { "type": "integer" }
+      "query": { "type": "string", "minLength": 2, "maxLength": 500 },
+      "competitors": { "type": "array", "minItems": 2, "maxItems": 4, "items": { "type": "string" } },
+      "time_range": { "type": "string", "enum": ["week", "month", "quarter", "year", "all"], "default": "month" },
+      "dimensions": { "type": "array", "items": { "type": "string", "enum": ["product", "pricing", "financing", "channel", "market"] } },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
+      "ingest": { "type": "boolean", "default": false }
     },
-    "required": ["competitors"]
+    "required": ["query"],
+    "additionalProperties": false
   },
-  "output_schema": { "type": "object" },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "status": { "type": "string" },
+      "competitors": { "type": "array", "items": { "type": "string" } },
+      "entity_count": { "type": "integer" },
+      "dimensions": { "type": "array", "items": { "type": "string" } },
+      "count": { "type": "integer" },
+      "results": { "type": "array", "items": { "type": "object" } },
+      "evidence_matrix": { "type": "array", "items": { "type": "object" } },
+      "search_calls": { "type": "integer" },
+      "search_results": { "type": "integer" },
+      "ingested_documents": { "type": "integer" },
+      "errors": { "type": "array", "items": { "type": "string" } }
+    },
+    "required": ["status", "competitors", "entity_count", "dimensions", "count", "results", "evidence_matrix", "search_calls", "errors"]
+  },
   "permissions": ["business:competitor:read"],
   "data_scope": "public",
-  "timeout_seconds": 30,
+  "timeout_seconds": 180,
   "enabled": true
 }
 ```
+
+直接调用示例：
+
+```json
+{
+  "arguments": {
+    "query": "对比宁德时代和比亚迪最近一个月的产品、融资和渠道动作",
+    "competitors": ["宁德时代", "比亚迪"],
+    "dimensions": ["product", "financing", "channel"],
+    "time_range": "month",
+    "limit": 2,
+    "ingest": false
+  }
+}
+```
+
+`competitors` 省略时由确定性规则从 `query` 提取；不足两个实体返回 `NEED_ENTITIES` 且不搜索。`evidence_matrix` 每格包含 `entity`、`dimension`、`status`、`evidence_count`、`chunk_ids`、`citation_indexes`、`search_query` 和 `missing_reason`。默认 6 次搜索，最大 12 次，超过预算返回 `QUERY_BUDGET_EXCEEDED`；直接调用默认不入库，正式工作流固定入库。
 
 安全约束：当前阶段**不允许通过 API 上传任意 Python 代码**。`entry` 必须指向已部署到 `app/skills/` 并通过审核的适配器；API 只负责注册清单、版本、权限和启停。注册后需要经过 Schema 校验和健康检查，通过后才进入可路由集合。
 
@@ -321,47 +359,58 @@ Content-Type: application/json
 
 节点类型：`start`、`memory`、`llm`、`skill`、`condition`、`human`、`end`。运行状态取值：`RUNNING`、`WAITING_HUMAN`、`SUCCEEDED`、`FAILED`、`CANCELLED`；其中 `human` 可进入并持久化等待状态，但恢复接口尚未提供，`CANCELLED` 为保留状态。
 
-### 2.7 商业订阅与第三方投递（设计目标，未实现）
+`competitor_analysis 1.0.0` 的目标定义为 `start → memory → retrieve → has_entities → has_evidence → answer → end`，另有 `need_entities` 和 `no_evidence` 两个结束分支，**尚未实现或注册**。沿用现有运行请求，不增加通用接口字段：
+
+```http
+POST /api/v1/workflows/competitor_analysis/run
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{"message":"对比宁德时代和比亚迪最近一个月的产品、融资和渠道动作","conversation_id":12}
+```
+
+目标返回的 `state.nodes.retrieve.result.evidence_matrix` 保存逐实体、逐维度证据状态，`state.answer` 为带实际引用的对比报告。部分实体或维度没有证据时可以返回部分报告，但必须明确标注 `MISSING` 或 `SEARCH_FAILED`，不得把缺失写成否定事实；实体不足与证据为空均不调用回答模型。会话消息持久化规则与 `business_news` 相同。
+
+### 2.7 商业订阅与第三方投递（后端 MVP 与前端订阅页已实现；真实飞书验收待完成）
+
+> 状态（2026-12-19）：订阅摘要推送后端 MVP 已实现，接口、模型和服务位于 `backend/app/api/subscriptions.py`、`backend/app/services/subscriptions.py`、`backend/app/scheduler.py`。当前仅支持 `topic_type=NEWS` 与 `delivery_channel=feishu`，调度器只允许单后端实例运行。真实飞书投递、真实 15 秒调度与重启恢复尚未验收；前端订阅页已实现于 `frontend/src/views/SubscriptionsView.vue`，覆盖创建、编辑、启停、立即执行、运行/投递记录与失败重投；`subscription_manage` / `notification_push` Skill 尚未实现。完整验收步骤与已知风险见 `docs/handoff.md` 第 14、15 节。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| `GET` | `/subscriptions` | USER | 当前用户的订阅列表 |
-| `POST` | `/subscriptions` | USER | 创建订阅与投递目标 |
+| `GET` | `/subscriptions` | USER | 当前用户的订阅列表；返回 `{items, total}`，不做分页 |
+| `POST` | `/subscriptions` | USER | 创建订阅与投递目标，返回 201 与订阅对象 |
 | `GET` | `/subscriptions/{subscription_id}` | USER（自己的） | 订阅详情，Webhook/密钥只返回掩码 |
-| `PATCH` | `/subscriptions/{subscription_id}` | USER（自己的） | 修改主题、周期、投递目标或启停 |
-| `DELETE` | `/subscriptions/{subscription_id}` | USER（自己的） | 删除/归档订阅，不删除历史运行记录 |
-| `POST` | `/subscriptions/{subscription_id}/run` | USER（自己的） | 立即执行一次，用于验收，不改变正常周期 |
-| `GET` | `/subscription-runs?subscription_id=` | USER | 调度/手动运行历史 |
-| `GET` | `/subscription-runs/{run_id}` | USER（自己的） | 分析状态、关联 workflow_run 与错误 |
-| `GET` | `/deliveries?subscription_run_id=` | USER | 第三方投递状态与重试次数 |
+| `PATCH` | `/subscriptions/{subscription_id}` | USER（自己的） | 修改名称、主题、周期、时区、投递目标或启停；修改投递必须同时提交 `delivery` |
+| `DELETE` | `/subscriptions/{subscription_id}` | USER（自己的） | 停用订阅并清空 `next_run_at`，不删除历史运行记录 |
+| `POST` | `/subscriptions/{subscription_id}/run` | USER（自己的） | 立即同步执行一次，用于验收，不改变正常周期 |
+| `GET` | `/subscription-runs?subscription_id=&limit=` | USER（自己的） | 调度/手动运行历史；`limit` 默认 50、最大 200 |
+| `GET` | `/subscription-runs/{run_id}` | USER（自己的） | 分析状态、关联 `workflow_run`、报告与错误 |
+| `GET` | `/deliveries?subscription_id=&limit=` | USER（自己的） | 第三方投递状态与尝试次数；按 `subscription_id` 过滤，不是 `subscription_run_id` |
 | `POST` | `/deliveries/{delivery_id}/retry` | USER（自己的） | 仅重试失败投递，不重复执行分析 |
 
-创建订阅示例：
+创建订阅示例（字段以当前实现为准）：
 
 ```json
 {
-  "name": "人工智能竞品周报",
-  "topic_type": "COMPETITOR",
-  "query_config": {
-    "competitors": ["企业A", "企业B"],
-    "dimensions": ["融资", "产品", "渠道"],
-    "time_range": "7d"
-  },
-  "schedule_type": "cron",
-  "schedule_expr": "0 9 * * 1",
+  "name": "AI 商业资讯日报",
+  "query": "人工智能 行业 融资 新闻",
+  "schedule_type": "interval",
+  "schedule_expr": "1d",
   "timezone": "Asia/Shanghai",
+  "delivery_channel": "feishu",
   "delivery": {
-    "channel": "feishu",
-    "webhook_url": "<用户提供的机器人地址>",
+    "webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/<用户机器人 token>",
     "secret": "<可选签名密钥>"
   },
   "enabled": true
 }
 ```
 
-`topic_type` 为 `NEWS`、`COMPETITOR`、`CHANNEL`；`schedule_type` 为 `interval` 或 `cron`。服务端校验表达式、时区和目标平台，创建后返回 `next_run_at`。手动执行和定时执行都创建 `subscription_run`，并关联现有 `workflow_run.run_id`；投递单独记录 `PENDING / SENDING / SUCCEEDED / FAILED` 状态。
+创建请求使用顶层 `query`，不使用 `topic_type` / `query_config` 入参；`topic_type` 固定为 `NEWS`，`query_config` 当前只保存 `query`。`schedule_type` 为 `interval` 或 `cron`；interval 表达式支持秒数及 `30m`/`1h`/`1d` 等，范围为 60 秒～31 天；`cron` 为五字段表达式；时区必须有效。名称 1～128 字符，主题经空白归一后 2～500 字符，投递目标只接受 `https://open.feishu.cn/open-apis/bot/v2/hook/<token>`，签名密钥最长 256 字符。
 
-调度幂等键为 `subscription_id + scheduled_at`，投递另设唯一幂等键。分析成功、推送失败时只重试投递。Webhook 和签名密钥不能以明文出现在响应、日志或审计摘要中。MVP 真实接通 `feishu`、`dingtalk`、`wecom` 中任意一种即可，其余为适配器扩展。
+手动执行和定时执行都创建 `subscription_run`，并关联现有 `workflow_run.id`；运行状态为 `RUNNING / SUCCEEDED / NO_CHANGE / FAILED / DELIVERY_FAILED`，投递状态为 `PENDING / SENDING / SUCCEEDED / FAILED`。工作流无新增证据时返回 `NO_CHANGE`，不调用模型、不创建投递；有增量时生成带引用摘要，投递成功后才把本次文档 ID 合并进已推送游标（最多 500 个）并更新 `last_success_at`。
+
+调度幂等键为 `subscription_id + scheduled_at`，投递幂等键为 `subscription-run:<run_id>:digest`。分析成功、推送失败时只通过重试接口重投，不重新搜索或生成。Webhook 和签名密钥使用 Fernet 加密后保存，接口只返回末 4 位掩码，不能以明文出现在响应、日志或审计摘要中。当前没有自动退避重试；`SENDING` 阶段进程崩溃时无法确认第三方是否收到，重启恢复会将其标为失败并要求人工核对后重试。
 
 ### 2.8 额度与账本
 
@@ -449,8 +498,8 @@ JSON-RPC 调用示例：
 3. 通用搜索兜底（仅百度/360 爬虫、平台适配、浏览器渲染回退与摘要兜底）已实现；百度真实搜索已返回 3 条结果，百度失败回退 360 已有离线测试；
 4. MCP Streamable HTTP 同进程服务、API Key、限流和审计（最小版本已完成，2026-12-17）；
 5. Skill Registry、`/skills`、两个业务 Skill 与 MCP 通用 Skill 调用（第一版已完成，2026-12-19）；
-6. 工作流引擎、`/workflows` 与 `business_news` 商业资讯工作流（第一版已完成离线验证，2026-12-19；真实搜索/Ollama 在线验收待做）；
-7. 商业资讯在线验收；实现 `competitor_search`、`competitor_analysis`，再扩展渠道检索与分析；
-8. 实现商业订阅、持久化调度、投递记录及至少一种飞书/钉钉/企业微信推送，再完成 Agent 多步工具循环与 MCP 外部客户端联调；
+6. 工作流引擎、`/workflows` 与 `business_news 1.1.0` 商业资讯工作流（离线回归通过，用户于 2026-12-19 确认真实搜索/Ollama 在线验收通过）；
+7. 按已细化契约实现 `competitor_search`、`competitor_analysis`，再扩展渠道检索与分析；
+8. 商业订阅、持久化调度、投递记录与飞书推送的后端 MVP 已实现并完成离线测试（2026-12-19）；真实飞书/调度验收、Skill 封装与 Agent 多步工具循环仍待完成；前端订阅页已实现；
 9. Token 余额、预扣/结算/回滚、`/admin/recharge` 与对账测试；
-10. 管理端 trace 查询与最后的压测接口。上述第 7～8 项除现有商业资讯流程外均为设计目标，尚未实现。
+10. 管理端 trace 查询与最后的压测接口。上述第 7、9、10 项为设计目标，尚未实现；第 8 项已完成后端 MVP 与前端订阅页，真实飞书/调度验收边界见 `docs/handoff.md` 第 14、15 节。

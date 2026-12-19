@@ -15,6 +15,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{(TEST_ROOT / 'test.db').as_posix()}"
 os.environ["CHROMA_PATH"] = str(TEST_ROOT / "chroma")
 # 单元测试默认关闭真实无头浏览器；需要验证分发的用例自行 monkeypatch 开启。
 os.environ["SEARCH_BROWSER_ENABLED"] = "false"
+os.environ["SCHEDULER_ENABLED"] = "false"
 
 
 @pytest.fixture(scope="session", autouse=True)

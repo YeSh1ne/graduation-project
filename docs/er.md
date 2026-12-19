@@ -3,7 +3,7 @@
 > 版本：v1.1　日期：2026-12-19  
 > 数据库：MySQL 8，字符集 `utf8mb4`，排序规则 `utf8mb4_0900_ai_ci`  
 > 对应模块：用户与会话、Token 账本、文档与知识库、Skill/工作流、商业订阅与第三方投递  
-> 实现边界：新增 `subscriptions`、`subscription_runs`、`deliveries` 仅为设计目标，当前代码尚未创建；原 `cs_orders`、`tickets` 移出核心范围
+> 实现边界：`subscriptions`、`subscription_runs`、`deliveries` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 幂等创建；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
 
 ## 1. 设计原则
 
@@ -296,7 +296,7 @@ CREATE INDEX idx_deliveries_run ON deliveries(subscription_run_id);
 3. **文档版本**：文档正文更新后，旧 chunk 与新 chunk 以 `doc_version` 区分；索引切换完成后将旧版本标记为归档。
 4. **Skill/工作流版本**：`skills.current_version` 与 `workflows.current_version` 指向当前生效版本；回滚只改变指向，不删除旧版本。
 5. **外部调用身份**：`api_keys.owner_user_id` 是外部工具调用的默认主体；订阅、立即执行和投递重试只接受路径中的资源 ID，再从服务端校验 `user_id`，避免越权。
-6. **调度幂等**：`subscription_runs(subscription_id, scheduled_at)` 唯一；单订阅同时只允许一个运行实例。只有分析和投递成功后才推进 `last_success_at` 与增量游标。
+6. **调度幂等**：`subscription_runs(subscription_id, scheduled_at)` 唯一；只有分析和投递成功后才推进 `last_success_at` 与增量游标。当前“单订阅同时只运行一个实例”仅为服务层非原子检查，尚无数据库租约或跨进程锁，计划作为后续加固项。
 7. **投递幂等**：`deliveries.idempotency_key` 唯一；分析成功但推送失败时只新增投递尝试，不重新执行分析。完整 Webhook、签名密钥和第三方响应中的敏感内容不得写入普通日志。
 
 ## 6. 待定项

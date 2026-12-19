@@ -10,7 +10,7 @@ from app.core.errors import AppError
 from app.db import SessionLocal
 from app.db.base import utcnow
 from app.db.models import Conversation, Workflow, WorkflowRun, WorkflowVersion
-from app.rag.prompt import build_rag_messages
+from app.rag.prompt import build_rag_messages, build_subscription_digest_messages
 from app.rag.retriever import RetrievedChunk
 from app.services.citations import select_used_citations
 from app.services.llm_gateway import LLMGateway
@@ -155,12 +155,19 @@ def _execute_node(
     if node_type == "llm":
         source = state["nodes"].get(node["input_from"], {})
         chunks = _chunks_from_skill(source)
-        messages = build_rag_messages(
-            state["input"]["message"],
-            chunks,
-            history=state["nodes"].get("memory", {}).get("model_history", []),
-            search_errors=source.get("result", {}).get("errors", []),
-        )
+        if node["prompt_id"] == "subscription_digest_v1":
+            messages = build_subscription_digest_messages(
+                state["input"]["message"],
+                chunks,
+                search_errors=source.get("result", {}).get("errors", []),
+            )
+        else:
+            messages = build_rag_messages(
+                state["input"]["message"],
+                chunks,
+                history=state["nodes"].get("memory", {}).get("model_history", []),
+                search_errors=source.get("result", {}).get("errors", []),
+            )
         completion = LLMGateway().complete_chat(messages)
         citations = select_used_citations(completion.content, _citations(chunks))
         return (
@@ -206,6 +213,7 @@ def run_workflow(
     role: str = "USER",
     conversation_id: int | None = None,
     trace_id: str | None = None,
+    input_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行当前启用版本；每个节点后保存状态，异常以 FAILED 返回。"""
     message = message.strip()
@@ -234,7 +242,15 @@ def run_workflow(
         persist_conversation = bool(version.definition.get("persist_conversation", False))
         state: dict[str, Any] = {
             "workflow_id": workflow_id,
-            "input": {"message": message, "conversation_id": conversation_id},
+            "input": {
+                "seen_document_ids": list(
+                    (input_data or {}).get("seen_document_ids", [])
+                ),
+                "lookback_days": (input_data or {}).get("lookback_days", 7),
+                **dict(input_data or {}),
+                "message": message,
+                "conversation_id": conversation_id,
+            },
             "current_node": "start",
             "nodes": {},
             "answer": "",

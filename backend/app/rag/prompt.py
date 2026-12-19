@@ -61,3 +61,23 @@ def build_rag_messages(
             messages.append({"role": role, "content": content[:1500]})
     messages.append({"role": "user", "content": question})
     return messages
+
+
+SUBSCRIPTION_DIGEST_PROMPT = """你是商业订阅摘要助手。只根据本次新增检索资料生成简洁中文摘要：
+1. 用 3～6 个要点概括真正新增的规则、政策、产品、融资或渠道动态；资料不足时减少要点，不得凑数。
+2. 每个事实要点在句末标注对应 [编号]，保留关键日期、适用范围和生效时间；未知内容不要猜测。
+3. 不输出“以下是摘要”等开场白，不评选投资建议，不把旧资料或搜索失败描述成没有相关事件。
+4. 如果资料之间存在重复，合并表达；如果资料不足以形成有效摘要，明确说明证据不足。"""
+
+
+def build_subscription_digest_messages(
+    question: str,
+    chunks: Sequence[_ChunkLike],
+    search_errors: Sequence[str] | None = None,
+) -> list[dict[str, str]]:
+    messages = build_rag_messages(question, chunks, search_errors=search_errors)
+    messages[0]["content"] = (
+        SUBSCRIPTION_DIGEST_PROMPT + "\n\n" + messages[0]["content"]
+    )
+    messages[-1]["content"] = f"订阅主题：{question}\n请只根据本次新增资料生成订阅摘要。"
+    return messages

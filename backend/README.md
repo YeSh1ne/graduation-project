@@ -1,6 +1,6 @@
 # 后端（FastAPI + Uvicorn）
 
-> 业务设计调整（2026-12-19）：按指导老师说明，后续“客户服务”改为商业信息、竞品/渠道分析与订阅推送；`competitor_search`、`channel_search`、订阅调度和第三方通知均尚未实现。当前代码及测试范围不因文档调整而变化。
+> 业务设计调整（2026-12-19）：按指导老师说明，“客户服务”改为商业信息、竞品/渠道分析与订阅推送。当前订阅摘要推送后端 MVP 已实现：`subscription_search`、`subscription_digest`、订阅 CRUD、持久化调度、飞书机器人 Webhook、运行与投递记录及失败重试；真实飞书在线验收尚未完成，前端订阅页已实现（`/subscriptions`），竞品/渠道分析暂缓。
 
 当前状态（2026-12-19）：已打通通用搜索兜底与 RAG 链路——每轮按问题类型与知识库置信度判断是否重新检索，需要时只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），抓取公开网页（普通抓取失败时可按配置用无头浏览器渲染，再失败用搜索摘要兜底）、清洗并入库，再限定新文档回查；同时提供同进程 MCP Streamable HTTP 服务。搜索层不调用搜索 API 或元搜索服务。种子知识库为 200 篇真实商业资讯（中国新闻网 100 篇、钛媒体 100 篇，入库 1803 个切片），已接入 JWT 注册/登录/me、会话与消息接口、最小登录聊天页；运行使用 SQLite（开发）+ 嵌入式 Chroma + Ollama，不依赖 MySQL/Redis/Docker。业务接口按 [../docs/api.md](../docs/api.md) 逐步实现。
 
@@ -13,8 +13,8 @@ backend/
   app/
     main.py              FastAPI 入口与中间件
     core/                配置、安全、依赖
-    api/                 路由层（auth / chat / skills / workflows / account / admin）
-    services/            跨领域业务服务（账号、会话、额度、账本）
+    api/                 路由层（auth / chat / sessions / skills / workflows / subscriptions / account / admin）
+    services/            跨领域业务服务（账号、会话、额度、账本、订阅、调度、通知、加密）
     db/                  SQLAlchemy 模型、会话与数据库迁移
     rag/                 采集、清洗、切片、向量化、检索、重排、搜索编排
     search/              平台选择、百度/360 搜索引擎爬虫、引擎合并去重、公开网页抓取与正文提取
@@ -196,17 +196,20 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 | 工具 | 作用 |
 |---|---|
 | `kb_search` | 只查本地知识库，返回去重后的片段和相关度 |
+| `skill_list` | 列出当前用户可用的 Skill 版本 |
+| `skill_invoke` | 通过 Skill Registry 调用已注册 Skill |
 | `web_search` | 只调用百度/360 搜索引擎爬虫，返回公开网页结果，不抓取正文、不入库 |
 | `search_and_ingest` | 分类 → 搜索 → 抓取 → 入库 → 回查，返回新入库统计和证据片段 |
 | `kb_stats` | 返回文档、切片、集合与分类统计 |
 
-2026-12-17 已用 MCP 客户端验证 `tools/list`、`kb_stats`、`kb_search` 和 `web_search` 调用；缺失或错误 API Key 返回 401，缺少 Key 配置返回 503。当前 `MCP_API_KEY` 为本地开发值，交付前必须更换。
+2026-12-17 已用 MCP 客户端验证 `tools/list`、`kb_stats`、`kb_search` 和 `web_search` 调用；缺失或错误 API Key 返回 401，缺少 Key 配置返回 503。`skill_list`、`skill_invoke` 已加入 MCP 服务并由离线测试覆盖。当前 `MCP_API_KEY` 为本地开发值，交付前必须更换。
 
 ## Skill Registry 与业务 Skill（2026-12-19）
 
 启动时自动加载 `app/skills/manifests/*.json`，并检查 `app.skills.<module>:<function>` 适配器是否可调用。当前内置：
 
 - `news_search`：复用百度/360 爬虫，默认只返回搜索结果，`ingest=true` 时执行搜索、抓取、入库与回查；
+- `subscription_search`：订阅增量检索；百度/360 搜索抓取入库后，按已推送文档 ID 排除旧资料，单次最多返回 3 条增量结果；
 - `cs_faq`：历史实验骨架，仅检索 `customer_service`、`faq`、`product_faq` 分类文档；根据指导老师的新业务口径，不再作为核心验收 Skill，FAQ 语料不再属于本期必做数据。
 
 `/api/v1/skills` 提供列表、详情、注册、启停、版本列表、版本回滚、调用与审计。USER 可查看和调用启用项，ADMIN 才能注册、启停、切换版本和查看调用记录。每次执行校验输入输出 JSON Schema，记录版本、用户、trace_id、耗时与 OK/ERROR/TIMEOUT 状态；重启加载内置清单不会重新启用管理员已停用的 Skill。
@@ -244,7 +247,29 @@ Content-Type: application/json
 
 返回统一的 `data` 中包含 `run_id`、`workflow_version`、`status`、`state`、`trace_id` 和时间字段；`state` 保存每个节点的状态/输出，以及最终 `answer`、`citations`、`usage`、`errors`。`state.nodes.memory` 另外记录加载/采用的历史条数、实际检索词、相关性分数与原因。使用 `GET /api/v1/workflow-runs/{run_id}` 查看单次运行，`GET /api/v1/workflow-runs?conversation_id=<id>` 查看当前用户关联记录。
 
-该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`。传入本人 ACTIVE 会话时，成功运行（包括无证据固定回答）会把本轮 user/assistant 消息写入既有会话，并在 `state.conversation_messages` 返回消息 ID；不传 `conversation_id` 时保持无状态，不自动创建会话。失败或等待人工不写半截问答；归档会话返回 409，他人会话返回 404。完整 Agent 工具循环、第二条竞品分析工作流、订阅推送和真实百度/360 + Ollama 在线端到端验收尚未完成。
+该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`。传入本人 ACTIVE 会话时，成功运行（包括无证据固定回答）会把本轮 user/assistant 消息写入既有会话，并在 `state.conversation_messages` 返回消息 ID；不传 `conversation_id` 时保持无状态，不自动创建会话。失败或等待人工不写半截问答；归档会话返回 409，他人会话返回 404。用户已于 2026-12-19 确认真实百度/360 + Ollama 在线端到端验收通过。完整 Agent 工具循环尚未实现；订阅摘要推送后端 MVP 已完成，见下一节；竞品/渠道分析当前仅保留设计，不再列为当前必要交付。
+
+## 订阅摘要推送与飞书投递（后端 MVP，2026-12-19）
+
+本轮已实现 `subscription_search 1.0.0`、`subscription_digest 1.0.0`、订阅 CRUD、interval/cron 时区调度、立即执行、运行与投递记录、失败投递重试、15 秒数据库轮询和飞书自定义机器人 Webhook。主要文件：
+
+- `app/api/subscriptions.py`：`/api/v1/subscriptions`、`/subscription-runs`、`/deliveries` 接口（字段与状态见 `../docs/api.md` 第 2.7 节）；
+- `app/services/subscriptions.py`：调度时间计算、执行、投递、游标推进、中断恢复；
+- `app/scheduler.py`：FastAPI lifespan 启动的模块级 APScheduler，每 `SCHEDULER_POLL_SECONDS`（默认 15 秒）按 `next_run_at` 扫描到期订阅；
+- `app/services/notifications.py`：飞书 Webhook 校验、签名、纯文本发送；`app/services/secret_box.py`：Fernet 加密与解密；
+- `app/skills/subscription_search.py` 与 `app/skills/manifests/subscription_search.json`、`app/workflows/definitions/subscription_digest.json`；
+- `app/db/models.py`：`subscriptions`、`subscription_runs`、`deliveries` 三张表；`tests/test_subscriptions.py` 为订阅专项测试。
+
+配置示例见 `.env.example`：
+
+```dotenv
+SCHEDULER_ENABLED=true
+SCHEDULER_POLL_SECONDS=15
+DELIVERY_ENCRYPTION_KEY=
+DELIVERY_TIMEOUT_SECONDS=20
+```
+
+当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`；真实飞书投递、真实 15 秒调度与重启恢复、`subscription_manage` 与 `notification_push` Skill 尚未完成；前端订阅页已实现。`DELIVERY_ENCRYPTION_KEY` 为空时由 `JWT_SECRET` 派生，修改 JWT 密钥会导致已有 Webhook 密文失效，正式环境应显式配置并备份。调度器只允许单后端实例运行；当前没有数据库级执行租约、投递级互斥锁或自动退避重试，API 并发执行可能重复分析，并发重试可能重复发送；`SENDING` 阶段进程崩溃后只能人工核对再重试，不能承诺 exactly-once。完整验收步骤与风险见 `../docs/handoff.md` 第 14、15 节。
 
 ## 运行测试
 
@@ -252,7 +277,7 @@ Content-Type: application/json
 pytest -q
 ```
 
-当前后端 107 项测试通过（2026-12-19），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计，以及商业资讯工作流定义校验、证据分支、引用回答、失败持久化、配置重试、运行记录隔离和 REST 接口。其中工作流专项 12 项还覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话。新增工作流测试使用离线搜索与模型替身，不代表真实搜索/Ollama 在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试。
+当前后端 115 项测试通过（2026-12-19），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递与中断恢复。其中工作流专项 12 项还覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 8 项使用离线搜索/模型/通知替身，不代表真实飞书或调度在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试。
 
 ## 外部服务（计划配置）
 

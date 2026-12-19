@@ -2,26 +2,26 @@
 
 > 项目：商业资讯与客户服务的 Agent 系统  
 > 更新日期：2026-12-19  
-> 本次主题：商业资讯工作流相关性追问、短期记忆与消息持久化
+> 本次主题：订阅摘要推送后端 MVP——持久化调度、增量摘要与飞书投递；第 15 节追加订阅前端管理页
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
 
-当前已完成数据与 RAG 的最小闭环、通用搜索兜底、JWT 认证、会话与消息、流式聊天页、最小 MCP 服务、Skill Registry 第一版、`news_search`、历史实验骨架 `cs_faq`，以及独立非流式的 `business_news 1.1.0` 商业资讯工作流。该工作流固定搜索并抓取入库，回查到证据后生成带引用回答；无证据时明确结束，不调用模型。新增 `memory` 节点后可读取最近 6 条会话消息，只让相关追问携带历史并拼接检索背景，无关新问题不受旧对话影响；成功运行会把本轮问答写回既有会话。2026-12-31 关卡中的“数据可检索、至少 30 篇文献、论文目录”已有对应成果：200 篇真实种子资讯、1803 个切片、48 条已核验参考文献和论文目录工作稿。
+当前已完成数据与 RAG 最小闭环、百度/360 纯爬虫搜索、JWT 认证、会话与消息、流式聊天页、最小 MCP 服务、Skill Registry、`news_search`、历史实验骨架 `cs_faq`、独立非流式的 `business_news 1.1.0`，以及本次新增的**订阅摘要推送后端 MVP**。商业资讯支持最近 6 条短期记忆、相关性追问、无关话题隔离、实际引用和成功消息落库；用户已确认其真实搜索与 Ollama 在线验收通过，但未提供 run_id 或结果快照。订阅前端管理页已于 2026-12-19 追加实现，见第 15 节。
 
-搜索层只保留 `crawl + baidu,so360`：百度优先，百度失败、无结果或链接无法解析时继续尝试 360，不需要搜索 API Key。商业资讯工作流通过独立 REST 接口运行，不替换已验收的原 SSE 聊天链路；原 SSE 已有最近 6 条基础模型历史，但检索仍只用当前问题，且尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`。
+本次新增 `subscription_search 1.0.0` 与第二条工作流 `subscription_digest 1.0.0`，实现订阅 CRUD、秒数/`30m`/`1h`/`1d` 等 interval、五字段 cron、15 秒数据库轮询、手动执行、增量摘要、飞书自定义机器人 Webhook、运行与投递记录。只有投递成功才推进最多 500 个文档 ID 的已推送游标；无增量为 `NO_CHANGE`，不调用模型、不推送。推送失败为 `DELIVERY_FAILED`，已生成报告保留在投递记录中，只通过重试接口重投，不重新搜索或生成。
 
-根据指导老师最新说明，“客户服务”重新明确为面向企业的商业信息、竞品/渠道分析与订阅推送，不是传统售后客服。本期不再建设 FAQ、订单、工单；新增竞品、渠道、订阅和第三方推送设计已完成，但代码尚未实现，详见第 11 节。本次代码与验证范围见第 12 节。
+Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进程启动时会把中断的分析和未确认投递标为失败；`SENDING` 阶段遇到进程崩溃时，第三方是否收到无法确认，必须先人工核对再重试，本项目不能宣称端到端严格 exactly-once。当前仅支持单后端实例调度、飞书纯文本消息和 `NEWS` 主题；真实飞书在线验收、竞品/渠道订阅类型尚未完成；订阅前端管理页已于 2026-12-19 追加实现，见第 15 节。
 
-本次实际验证结果：
+最近实际验证结果：
 
-- 后端：107 项 pytest 测试全部通过，其中商业资讯工作流专项 12 项；
-- 后端：`compileall` 语法检查通过；
-- 前端：`npm run build` 生产构建通过；
-- 工作流测试使用离线搜索与模型替身，覆盖成功、无证据、失败持久化、配置重试、定义校验、运行记录隔离、REST 接口、相关追问、无关话题切换、历史窗口、消息持久化和会话边界；尚未执行真实百度/360 + 正文抓取入库 + Ollama 的在线端到端验收；
-- 真实百度搜索的历史结果与最近复测限制见第 3.3 节；
-- 前端没有独立单元测试脚本，本次未执行浏览器端端到端测试；
-- 未启动或遗留后端、前端开发服务器。
+- 订阅专项：`8 passed`；后端全量：`115 passed in 18.07s`；
+- 后端：`compileall` 语法检查通过；前端：`npm run build` 生产构建通过（订阅前端页追加后再次通过）；
+- 测试使用离线搜索、模型和飞书替身，覆盖增量过滤、成功游标、无增量、失败重投、调度计算与轮询、摘要 Prompt、中断恢复、Webhook 校验/签名、接口脱敏和用户隔离；
+- 本轮（后端 MVP 交接）未执行真实订阅调度、真实搜索/Ollama 或真实飞书发送；当时未提供真实 Webhook；
+- 前端没有独立单元测试脚本；本轮后端交接未执行浏览器端到端测试。2026-12-19 追加的订阅前端页已用本机 Edge 无头浏览器完成冒烟测试（使用虚拟 Webhook，见第 15 节）。
+
+完整实现、接口示例、配置和接手验收步骤见第 14 节。第 9～13 节是历史阶段记录，其中的旧测试数量和“下一步”不能替代本节当前状态。
 
 ## 2. 当前功能进度
 
@@ -42,13 +42,15 @@
 | 前端 | 登录与聊天页已完成 | Vue 3 + Vite；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成 | manifest、版本/回滚、权限、启停、Schema、超时、审计；REST/MCP 已接入，审计可关联工作流 `run_id` |
-| 核心商业 Skill | 已实现 1 个，另有 1 个历史骨架 | 核心为 `news_search`；`cs_faq` 仅是历史实验；`competitor_search`、`channel_search` 尚未实现 |
+| 商业 Skill | 已实现 `news_search`、`subscription_search`，另有历史骨架 `cs_faq` | 核心 `competitor_search`、`channel_search` 尚未实现；`subscription_manage`、`notification_push` 也尚未封装为 Skill |
 | Agent 多步工具循环 | 尚未实现 | 当前有查询路由与工具调用摘要，不是完整 Agent Runtime；原 SSE 聊天的 `run_id` 仍为 `null` |
 | 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
-| 商业资讯工作流 | `1.1.0` 已完成离线验证 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收未做 |
-| 竞品/渠道工作流 | 设计已完成，代码未实现 | 下一条为 `competitor_analysis`，再扩展 `channel_analysis`；最终至少 2 条的要求尚未达成 |
-| 商业订阅与定时调度 | 设计已完成，代码未实现 | 订阅 CRUD、cron/间隔、时区、手动执行、持久化恢复、增量游标和幂等均为目标 |
-| 第三方消息推送 | 设计已完成，代码未实现 | 飞书/钉钉/企业微信至少接通一种；统一适配器、投递记录与失败重试均为目标 |
+| 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
+| 竞品工作流 | MVP 实施设计已细化，代码未实现 | 下一条为 `competitor_analysis`；2～4 实体、默认 3 维度、最多 12 次搜索、证据矩阵和专用 Prompt；当前工作流总数已达到 2 条（`business_news` + `subscription_digest`），但竞品分析本身仍未实现 |
+| 渠道工作流 | 初步设计，代码未实现 | 竞品完成后扩展 `channel_analysis` |
+| 订阅摘要工作流 | `1.0.0` 已实现（离线验证） | `subscription_search` → `has_new_evidence` → `subscription_digest_v1` / `no_change`；无新增证据时 `NO_CHANGE`，不调用模型、不推送；成功推进已推送文档游标 |
+| 商业订阅与定时调度 | 后端 MVP 已实现（离线验证） | 订阅 CRUD、启停、interval/cron、时区、手动执行、15 秒数据库轮询、运行与投递记录、增量游标、失败重投；当前单实例、仅 `NEWS` 主题，真实飞书与真实调度验收未做 |
+| 第三方消息推送 | 飞书适配器已实现（离线验证） | 飞书自定义机器人 Webhook、纯文本、签名校验、Fernet 加密与掩码、投递失败重试；钉钉/企业微信和真实发送未验收 |
 | 传统售后客服 | 移出本期核心范围 | `cs_faq` 骨架暂保留；FAQ、订单、工单和转人工不再作为本期必做内容 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
 | 额度与 Redis | 尚未实现 | Token 余额、流水、预扣/结算/回滚、并发一致性与 429 限流待做 |
@@ -161,7 +163,7 @@ COMMERCE_SEARCH_ENGINES=so360
 - `docs/README.md`：移除已删除部署文档的索引；
 - `docs/handoff.md`：本交接文档。
 
-当前目录不是 Git 仓库，没有可提供的 commit 或 `git diff`；交接时建议先初始化或接入版本管理，再提交上述变更。
+当前目录已初始化 Git 仓库，已有本地提交；本阶段订阅实现和文档修改仍在工作树中，尚未提交。接手后请先检查 `git status`，不要丢弃未提交变更。
 
 ## 5. 启动与测试
 
@@ -207,7 +209,7 @@ cd ..\frontend
 npm run build
 ```
 
-本次结果：后端 107 项通过，语法检查通过，前端构建通过；商业资讯工作流专项 12 项通过。前端 `package.json` 当前只有 `dev`、`build`、`preview`，没有单元测试命令。工作流测试可用 `.\.venv\Scripts\python.exe -m pytest -q tests/test_business_workflow.py` 单独运行；这些测试不访问真实搜索引擎或 Ollama。
+本次结果：后端 115 项通过，语法检查通过，前端构建通过；其中商业资讯工作流专项 12 项、订阅专项 8 项通过。前端 `package.json` 当前只有 `dev`、`build`、`preview`，没有单元测试命令。工作流测试可用 `.\.venv\Scripts\python.exe -m pytest -q tests/test_business_workflow.py` 单独运行，订阅专项可用 `.\\.venv\\Scripts\\python.exe -m pytest -q tests/test_subscriptions.py` 单独运行；这些测试不访问真实搜索引擎、Ollama 或飞书。
 
 ## 6. 已知风险与注意事项
 
@@ -221,38 +223,43 @@ npm run build
 8. `JWT_SECRET`、`MCP_API_KEY` 等开发占位值部署前必须更换；不要提交 `.env`。
 9. Skill Registry 与商业资讯工作流已有第一版，但当前聊天仍走原 RAG 编排；完整 Agent 多步循环尚未实现，不能把独立 Skill/工作流调用当作聊天已自动接入。
 10. `business_news` 是独立非流式接口；传入本人 ACTIVE `conversation_id` 时读取最近 6 条历史并在成功后写入本轮消息，不传时无状态运行，不自动创建会话。人工节点能进入等待状态，但恢复和取消接口尚未提供。
-11. 当前相关性是明确指代、纯省略与词面 Dice 阈值组成的轻量规则，不是语义模型；复杂跨轮指代仍可能误判，应通过后续评测集验证。12 项工作流专项测试均为离线替身测试，真实百度/360、正文抓取入库与 Ollama 的端到端在线验收尚未执行。
+11. 当前相关性是明确指代、纯省略与词面 Dice 阈值组成的轻量规则，不是语义模型；复杂跨轮指代仍可能误判，应通过后续评测集验证。12 项工作流专项测试均为离线替身测试；商业资讯在线验收已由用户确认通过，但运行快照未归档。
 12. `cs_faq` 目前只有历史检索骨架。根据指导老师最新口径，传统 FAQ、订单、工单不再属于本期核心范围，不能把旧的“客服暂缓”记录继续当作当前需求。
-13. 当前超时控制针对只读搜索/检索 Skill；线程超时后无法强制终止。后续订阅修改和第三方推送等写操作必须增加幂等键和状态回查，不能在超时后直接重复写入或重复推送。
-14. 竞品、渠道、订阅、调度和第三方通知目前只有设计文档，没有实现代码、数据库表或真实平台验收；第三方 Webhook 是消息投递接口，不是搜索 API。
-15. 定时调度首期仅允许单后端实例运行；必须通过订阅运行唯一键、执行租约和投递幂等避免重启、补跑或网络重试造成重复报告。
+13. 当前超时控制针对只读搜索/检索 Skill；线程超时后无法强制终止。订阅运行已使用 `subscription_id + scheduled_at` 唯一键，投递使用独立幂等键，但并发保护仍依赖单实例和状态检查，不能把超时直接当作未执行，也不能声称端到端 exactly-once。
+14. 竞品、渠道仍只有设计文档；订阅、调度和飞书投递已实现后端 MVP（见第 14 节），但真实飞书/调度在线验收、竞品/渠道订阅尚未完成；订阅前端页已实现（见第 15 节）；第三方 Webhook 是消息投递接口，不是搜索 API。
+15. 订阅调度仅支持单后端实例。当前没有数据库级执行租约或投递级互斥锁：API 并发手动执行可能同时启动两次分析，并发重试也可能重复发送；多后端进程会各跑一个调度器。部署必须保持单进程，后续应增加唯一活动运行约束和投递锁。
+16. `DELIVERY_ENCRYPTION_KEY` 为空时由 `JWT_SECRET` 派生 Fernet 密钥；修改 `JWT_SECRET` 会导致既有 Webhook 密文无法解密。正式环境应显式配置独立密钥并备份。
 
 ## 7. 建议的接手顺序
 
-1. 先对 `business_news` 做一次真实百度/360 + 正文抓取入库 + 回查 + Ollama 的在线验收，保存 `run_id`、节点状态、引用和错误记录；搜索引擎访问异常时冷却后低频复测，不绕过验证；
-2. 实现 `competitor_search` 和 `competitor_analysis`，形成至少两个核心商业 Skill、两条工作流；再扩展 `channel_search` 与 `channel_analysis`，达到至少三个核心 Skill；
-3. 实现订阅 CRUD、单实例持久化调度、手动立即执行、运行记录和增量去重；先通过手动执行验收，再验证定时触发和进程重启恢复；
-4. 选择飞书、钉钉或企业微信中的一个平台接通机器人 Webhook，完成测试消息和一次真实分析报告推送；验证投递失败只重试投递、不重复分析或重复发送；
-5. 将聊天接入 Agent 多步工具循环，复用 Skill Registry 和 Workflow Engine，并完成 MCP 外部客户端验收；
-6. 建立商业资讯、竞品、渠道、订阅任务评测集，再完成混合检索、RAG、Agent/工作流、调度投递和账本一致性实验；按 2027-02-28 功能冻结约束控制范围。360 既有验收不受本次文档调整影响。
+1. 先按第 14.7 节完成订阅摘要推送的真实在线验收：用真实飞书机器人创建订阅、手动执行、确认收到报告、验证失败投递只重试投递，并保存运行/投递 ID 与脱敏结果；当前只有离线替身测试通过；
+2. 订阅前端页面已实现（创建、启停、立即执行、运行与投递历史，见第 15 节），登录/聊天/订阅的可演示闭环已具备；前端仍不改变现有 REST 契约；
+3. 将 `subscription_manage`、`notification_push` 封装为 Skill 并考虑 MCP 暴露时，限制只能操作当前用户已保存的目标；同时将聊天接入 Agent 多步工具循环；
+4. 若指导老师重新要求竞品/渠道分析，再按第 13 节和 `docs/architecture.md` 第 5.3.1 节实施 `competitor_search`、`competitor_analysis`，再扩展 `channel_search`、`channel_analysis`；当前不把已暂缓的竞品设计当作已实现成果；
+5. 建立商业资讯、订阅任务以及后续竞品/渠道评测集，完成混合检索、RAG、Agent/工作流、调度投递和账本一致性实验；
+6. 按 2027-02-28 功能冻结约束控制范围；部署前验证单进程调度、MySQL/Redis 切换与新机器启动。
 
 ## 8. 交接验收清单
 
 - [ ] 新机器按文档启动后端，`/health` 返回正常；
 - [ ] Ollama 模型和 BGE-M3 本地缓存可用；
-- [ ] 后端 107 项测试通过，语法检查与前端构建通过；
+- [x] 后端 115 项测试通过，语法检查与前端构建通过（2026-12-19 本地复跑）；其中订阅专项 8 项通过，均为离线测试；订阅前端页已完成构建与浏览器冒烟测试（见第 15 节）；
+- [ ] 订阅摘要推送后端 MVP 通过真实飞书在线验收：订阅创建/掩码、立即执行、`NO_CHANGE`、投递失败重试、15 秒调度和重启恢复均有记录；
 - [ ] 登录、新建会话、流式问答和来源展示可用；
-- [ ] USER 可查看并调用 `news_search` 和历史骨架 `cs_faq`，ADMIN 可注册、启停、回滚版本并查看调用审计；
-- [ ] `competitor_search` 与竞品分析工作流能按实体和维度生成带引用报告；
+- [ ] USER 可查看并调用 `news_search`、`subscription_search` 和历史骨架 `cs_faq`，ADMIN 可注册、启停、回滚版本并查看调用审计；
+- [ ] `competitor_search` 已注册并可由 REST/MCP 调用；两个实体默认三维度搜索不超过 6 次，超过 12 次预算在搜索前拒绝；
+- [ ] 实体不足时不搜索、不调用模型；证据归属通过实体/维度校验，交叉报道不会错配公司；
+- [ ] 竞品报告按实体和维度生成实际引用，部分缺失明确区分 `MISSING`、`SEARCH_FAILED` 和 `DATE_UNKNOWN`，不生成无依据结论；
+- [ ] `competitor_analysis` 的运行矩阵、引用、消息落库和用户隔离通过离线测试，并完成一次真实搜索 + Ollama 在线验收；
 - [ ] 创建订阅后可立即执行，进程重启后调度配置仍在，到点运行不重复；
 - [ ] 至少一种第三方平台收到真实分析报告，推送失败只重试投递且不泄露 Webhook/密钥；
 - [ ] 停用 Skill 后重启后端仍保持停用，重新启用后恢复；
 - [ ] MCP 工具列表、鉴权、知识库检索、Web 搜索、`skill_list` 和 `skill_invoke` 可用；
-- [ ] `GET /api/v1/workflows` 可见 `business_news`，详情版本为 `1.1.0`；
+- [ ] `GET /api/v1/workflows` 可见 `business_news 1.1.0` 与 `subscription_digest 1.0.0`；
 - [ ] 同一会话中，“这家公司……”和“宁德时代呢”能携带历史并使用拼接检索词；切换到“请介绍一下百度”时只检索新问题且模型不接收旧历史；
 - [ ] 成功工作流运行后，既有会话增加本轮 user/assistant 消息并关联 `run_id`；失败、人工等待、归档或越权会话不产生异常写入；
 - [ ] 无搜索 API Key 时，百度爬虫返回原网页结果；百度失败后 360 能继续返回结果；
-- [ ] 完成一次 `business_news` 真实搜索、正文抓取入库、回查和 Ollama 引用回答，保存 `run_id` 与验证记录；
+- [x] `business_news` 真实搜索、正文抓取入库、回查和 Ollama 引用回答已由用户确认验收无问题（2026-12-19；`run_id` 与验证快照待补充归档）；
 - [ ] 无证据运行不调用模型，返回明确说明；失败运行保留节点错误，运行记录不能跨普通用户读取；
 - [ ] 只配置 `crawl + so360` 时原有 SSE 链路仍可用；
 - [ ] 所有真实密钥仅保留在接收人的安全环境，不进入交接文档或版本库。
@@ -586,3 +593,222 @@ compileall 通过
 ### 12.6 接手后的下一步
 
 先做一次 `business_news 1.1.0` 的真实在线验收：创建会话，先问完整公司问题，再问“这家公司最近有哪些融资动态？”，随后切换到无关公司问题。保存三次 `run_id`、记忆节点状态、实际检索词、引用、消息记录和错误信息，确认相关追问、话题隔离、搜索入库、Ollama 回答和消息落库同时成立。搜索遇到验证码或访问异常时应冷却后低频复测，不绕过风控；在线验收完成后再推进 `competitor_search` 与 `competitor_analysis`。
+
+
+## 13. 商业资讯验收确认与竞品分析 MVP 设计交接（2026-12-19 追加）
+
+### 13.1 当前结论
+
+用户已确认 `business_news 1.1.0` 在线验收无问题，因此项目主线从商业资讯转入竞品分析。该验收结论依据用户反馈记录；本次未收到对应的 `run_id`、检索词、引用和消息快照，接手人可在后续补归档，不应把这段记录描述为本代理重新执行了在线测试。
+
+本轮只细化 `competitor_search` 和 `competitor_analysis` 的设计并更新文档，没有新增或修改 Python/Vue 业务代码，没有注册新 Skill/工作流，也没有重跑测试。最近有效回归结果仍为后端 107 项、工作流专项 12 项、`compileall` 和前端构建通过。
+
+### 13.2 竞品 MVP 做什么、不做什么
+
+第一版用户示例：
+
+```text
+对比宁德时代和比亚迪最近一个月的产品、融资和渠道动作
+```
+
+系统应输出：
+
+1. 对比实体、时间范围和分析维度；
+2. 按实体和维度组织的对比表，关键事实带实际引用；
+3. 有证据支持的相同点和不同点；
+4. 每个缺失单元格及搜索异常；
+5. 可回查的 `run_id`、证据矩阵和会话消息。
+
+MVP 明确不做：
+
+- 不根据一家企业自动猜测竞争对手，必须由问题或显式参数给出 2～4 个企业；
+- 不处理复杂集团、品牌、产品型号的自动实体对齐；
+- 不使用搜索 API、SearXNG 或并发高频抓取；
+- 不在证据缺失时编造“没有融资／没有渠道动作”等否定事实；
+- 不自动评选“全面领先者”或生成缺乏证据的投资建议；
+- 不新增竞品专用数据库表，不在本轮建设前端矩阵页面。
+
+### 13.3 已确定的输入契约与搜索预算
+
+`competitor_search` 必填 `query`，直接调用时可选 `competitors` 显式覆盖实体解析；其他参数：
+
+| 参数 | 默认值 | 限制 |
+|---|---|---|
+| `competitors` | 从 query 确定性提取 | 2～4 个，去重并保持顺序 |
+| `dimensions` | `product, financing, channel` | 可含 `pricing, market` |
+| `time_range` | `month` | `week/month/quarter/year/all` |
+| `limit` | 2 | 每次查询 1～3 个候选 |
+| `ingest` | false | 直接调用仅预览；工作流固定 true |
+
+不足两个实体时返回 `NEED_ENTITIES` 且搜索数为 0。默认两个实体×三个维度共 6 次搜索；最大 12 次，实体数×维度数超过 12 时返回 `QUERY_BUDGET_EXCEEDED`，不得静默减少维度。Skill 超时设计为 180 秒。
+
+每个“实体×维度”最多保留一条证据，默认报告最多 6 条、预算上限时最多 12 条。搜索顺序执行，复用百度优先、360 兜底、robots、频控识别、正文抓取、去重入库和回查。单格失败不阻断其他格，但全局异常仍进入工作流失败状态。
+
+时间范围同时进入查询和证据检查：已知发布时间可过滤；未知日期标为 `DATE_UNKNOWN`，不计入严格时间窗口覆盖。实体门要求标题/正文命中实体或已配置别名，维度门要求命中该维度关键词，防止交叉报道错配。
+
+### 13.4 工作流、矩阵与报告契约
+
+```text
+start → memory → retrieve → has_entities → has_evidence → answer → end
+                              │                │
+                              │                └→ no_evidence
+                              └→ need_entities
+```
+
+`retrieve` 调用 `competitor_search(ingest=true)`；`has_entities` 判断 `entity_count >= 2`，`has_evidence` 判断 `count > 0`。批处理放在 Skill 内，不增加循环或并行节点。
+
+每个矩阵单元格至少包含：
+
+```json
+{
+  "entity": "宁德时代",
+  "dimension": "financing",
+  "status": "COVERED",
+  "evidence_count": 1,
+  "chunk_ids": [301],
+  "citation_indexes": [1],
+  "search_query": "宁德时代 融资 最近一个月",
+  "missing_reason": null
+}
+```
+
+状态使用 `COVERED`、`MISSING`、`SEARCH_FAILED`、`DATE_UNKNOWN`。`MISSING` 是搜索完成但无合格证据，`SEARCH_FAILED` 是搜索/抓取失败，两者含义不同。证据按实体输入顺序和维度配置顺序稳定编号。
+
+执行器按 `prompt_id` 分派：保留原 `rag_answer_v1`，新增 `competitor_analysis_v1`，将矩阵和扁平证据一起交给本地模型。报告固定为“分析范围 → 对比表 → 有证据的关键异同 → 缺失与检索异常”。有任意合格证据可生成部分报告，但必须暴露所有空格；引用仍经 `select_used_citations()` 过滤。
+
+`persist_conversation=true`，会话读取、相关追问、无关话题隔离、成功消息落库、归档和越权行为与商业资讯工作流一致。矩阵保存在 `workflow_runs.state.nodes.retrieve.result`，文档复用 `documents/chunks`，MVP 不加表。
+
+### 13.5 实施文件顺序
+
+1. 新建 `backend/app/skills/competitor_search.py`：实体/维度/时间解析、预算校验、顺序检索、归属过滤、矩阵构造和错误隔离。
+2. 新建 `backend/app/skills/manifests/competitor_search.json`：按 `docs/api.md` 契约配置 Schema、权限和 180 秒超时；启动自动注册，无需修改搜索核心。
+3. 修改 `backend/app/rag/prompt.py`：新增 `build_competitor_analysis_messages()`，约束矩阵表达、缺失和推断边界。
+4. 修改 `backend/app/workflows/engine.py`：仅增加 `prompt_id=competitor_analysis_v1` 的 Prompt 分派，保持 `rag_answer_v1` 与商业资讯流程不变。
+5. 新建 `backend/app/workflows/definitions/competitor_analysis.json`：按第 13.4 节配置两个条件分支和持久化。
+6. 新建 `backend/tests/test_competitor_search.py`、`backend/tests/test_competitor_workflow.py`，全部先用离线搜索与模型替身；最后再做真实在线验收。
+
+### 13.6 离线测试与在线验收清单
+
+离线测试至少覆盖：
+
+- 显式实体、自然语言实体、重复实体、实体不足和超过 4 个实体；
+- 默认三维度、可选维度、非法维度、搜索预算与超预算零调用；
+- `ingest=false` 不写库、`ingest=true` 复用抓取入库回查；
+- 实体门、维度门、跨实体错配、全局去重和稳定引用顺序；
+- 单格无证据、单格搜索失败、未知日期、全部无证据和部分证据；
+- 工作流实体不足/无证据不调用模型，部分报告明确缺失且引用真实；
+- 追问继承实体、无关话题不继承历史、消息落库、归档和越权会话。
+
+真实在线验收建议使用两个明确实体和默认三维度：确认搜索调用不超过 6 次，保存 `run_id`、每格查询、矩阵、入库数量、引用、最终报告和会话消息；再制造一个无证据维度，确认报告标缺失而非编造。遇到验证码或频控时冷却后低频复测，不绕过限制。
+
+本轮设计详情位于 `docs/architecture.md` 第 5.3.1 节，接口契约位于 `docs/api.md` 第 2.5～2.6 节，评测设计位于 `docs/experiments.md` 的竞品 `gold_cells`、单元格指标和 E8。下一步可以按第 13.5 节直接开始实现，不需要再次确定技术路线。
+
+## 14. 订阅摘要推送后端 MVP 实现交接（2026-12-19 追加）
+
+### 14.1 完成范围与边界
+
+本轮已实现商业订阅摘要推送的后端 MVP，用户侧链路为：创建订阅 → interval/cron 计算 `next_run_at` → 手动或 15 秒数据库轮询触发 → 创建 `subscription_run` 并运行 `subscription_digest 1.0.0` → 按上次成功运行游标排除已推送文档 → 有增量时生成带引用摘要并投递飞书机器人 → 成功投递后推进游标；无增量时为 `NO_CHANGE`，不调用模型、不推送；投递失败为 `DELIVERY_FAILED`，只通过重试接口重投，不重新搜索或生成。
+
+本轮明确完成：
+
+- `subscription_search 1.0.0` Skill：百度优先、360 兜底的搜索抓取入库，按 `exclude_document_ids` 排除已推送文档，单次最多返回 3 条增量结果。
+- `subscription_digest 1.0.0` 工作流：`start → retrieve → has_new_evidence → answer / no_change`；无新增证据时不调用模型。
+- 三张持久化表：`subscriptions`、`subscription_runs`、`deliveries`。
+- 订阅 CRUD、启停、interval/cron、时区、立即执行、运行历史、投递记录、失败重投；飞书自定义机器人 Webhook、可选签名、Fernet 加密与脱敏。
+- 8 项订阅专项离线测试、全量 115 项后端测试通过、`compileall` 通过、前端生产构建通过。
+
+尚未完成（不得在论文或汇报中写成已验收）：
+
+- 真实飞书机器人在线投递验收、真实 15 秒调度与真实重启恢复验收；
+- `subscription_manage`、`notification_push` Skill 封装和 MCP 暴露；
+- `competitor_search`、`channel_search`、`competitor_analysis`、`channel_analysis`（当前仅保留设计）；
+- Agent 多步工具循环、MySQL/Redis、额度与账本、管理后台。
+
+订阅前端页面及登录/聊天/订阅的可演示闭环已在 2026-12-19 追加实现（见第 15 节）。
+
+当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`，且调度器只允许单后端实例运行。
+
+> 历史说明：第 9～13 节中出现的“订阅/调度/推送未实现”“107 项测试”等表述均属对应阶段的记录；与本文件当前摘要、当前验证结果或本节冲突时，以顶部摘要、测试结果和本节为准。
+
+### 14.2 实现文件清单
+
+- `backend/app/api/subscriptions.py`：订阅、运行、投递 REST 接口。
+- `backend/app/services/subscriptions.py`：调度时间计算、订阅创建与脱敏、执行、投递、游标推进、中断恢复。
+- `backend/app/scheduler.py`：模块级 APScheduler 15 秒数据库轮询；启动时调用中断恢复，FastAPI lifespan 中启动/停止。
+- `backend/app/services/notifications.py`：飞书 Webhook 校验、掩码、签名、纯文本发送。
+- `backend/app/services/secret_box.py`：Fernet 加解密 Webhook 与签名密钥。
+- `backend/app/skills/subscription_search.py` 与 `backend/app/skills/manifests/subscription_search.json`：订阅增量检索 Skill 及清单。
+- `backend/app/workflows/definitions/subscription_digest.json`：订阅摘要工作流。
+- `backend/app/db/models.py`：`Subscription`、`SubscriptionRun`、`Delivery`；`backend/app/main.py` 注册路由与调度器；`backend/app/core/config.py` 与 `backend/.env.example` 增加调度/投递配置。
+- `backend/tests/test_subscriptions.py`：订阅专项测试。
+
+### 14.3 数据模型
+
+- `subscriptions`：`id`、`user_id`、`name`、`topic_type`（当前固定 `NEWS`）、`query_config`（JSON，当前只有 `query`）、`schedule_type`、`schedule_expr`、`timezone`、`delivery_channel`（当前仅 `feishu`）、`delivery_config_ciphertext`、`enabled`、`next_run_at`、`last_success_at`、时间戳。Webhook 与可选签名密钥加密后只保存在密文字段。
+- `subscription_runs`：`id`、`subscription_id`、`workflow_run_id`、`scheduled_at`、`trigger_type`（`MANUAL` / `SCHEDULED`）、`status`、`cursor_json`、`error`、`started_at`、`finished_at`、`created_at`；唯一约束 `(subscription_id, scheduled_at)`。`cursor_json` 的 `seen_document_ids` 是已成功推送游标，`document_ids` 是本次运行的新增文档 ID。
+- `deliveries`：`id`、`subscription_id`、`subscription_run_id`、`channel`、`target_masked`、`payload_json`、`status`、`idempotency_key`（唯一）、`attempt_count`、`response_summary`、`delivered_at`、时间戳。`payload_json` 保存报告文本、引用和文档 ID。
+
+运行状态：`RUNNING`、`SUCCEEDED`、`NO_CHANGE`、`FAILED`、`DELIVERY_FAILED`；投递状态：`PENDING`、`SENDING`、`SUCCEEDED`、`FAILED`。当前开发环境使用 SQLite，模型定义兼容后续 MySQL 迁移；MySQL 迁移尚未验收。
+
+### 14.4 API 行为
+
+接口前缀为 `/api/v1`，全部需要 JWT，并按当前用户隔离；详细字段见 `docs/api.md` 第 2.7 节。主要入口：
+
+- `POST /subscriptions`、`GET /subscriptions`、`GET/PATCH/DELETE /subscriptions/{id}`；
+- `POST /subscriptions/{id}/run`（同步执行）；
+- `GET /subscription-runs?subscription_id=&limit=`、`GET /subscription-runs/{run_id}`；
+- `GET /deliveries?subscription_id=&limit=`、`POST /deliveries/{delivery_id}/retry`。
+
+创建请求实际字段为：`name`、`query`、`schedule_type`、`schedule_expr`、`timezone`、`delivery_channel`、`delivery: {webhook, secret?}`、`enabled`。没有 `topic_type`/`query_config` 入参，也没有钉钉、企业微信或竞品字段。`DELETE` 只停用订阅并把 `next_run_at` 置空，不删除历史运行/投递。修改投递渠道时必须同时提交 `delivery`。
+
+校验规则：interval 支持秒数及 `30m`/`1h`/`1d` 等格式，范围 60 秒～31 天；cron 为五字段表达式；时区必须有效；Webhook 仅接受 `https://open.feishu.cn/open-apis/bot/v2/hook/<token>`；签名密钥最长 256 字符。响应中的投递目标只返回末 4 位掩码，Webhook 密文不会出现在接口中。
+
+### 14.5 调度与执行
+
+1. 应用启动时 `start_scheduler()` 先调用 `recover_interrupted_runs()`：把进程异常中断遗留的 `SENDING` 投递标为 `FAILED`、对应运行标为 `DELIVERY_FAILED`，并把中断的 `RUNNING` 运行标为 `FAILED`；崩溃时第三方是否已收到无法确认，必须先人工核对再重试。
+2. 当 `SCHEDULER_ENABLED=true` 时，`AsyncIOScheduler` 每 `SCHEDULER_POLL_SECONDS`（默认 15 秒）运行 `poll_due_subscriptions`，按数据库 `next_run_at` 扫描到期且启用的订阅，并对每个订阅在工作线程中调用 `execute_subscription`；任务设置 `max_instances=1`、`coalesce=True`。
+3. 定时执行先推进下一次 `next_run_at`，再检查是否已有 `RUNNING` 运行或 `DELIVERY_FAILED` 运行；如有则抛出 409 日志并跳过本次。手动执行不改 `next_run_at`。
+4. 每次执行会创建 `SubscriptionRun` 和 `subscription_digest` 工作流运行，读取最近一次 `SUCCEEDED`/`NO_CHANGE` 的 `seen_document_ids`，调用 `subscription_search` 搜索、抓取、入库增量；无增量返回 `NO_CHANGE`。有增量时生成摘要并创建 `deliveries`，投递成功后才把本次 `document_ids` 合并进游标（最多保留 500 个）并更新 `last_success_at`。
+5. 投递 ID 幂等键为 `subscription-run:<run_id>:digest`；一个运行只有一条投递记录，重试投递不会重复调用工作流。当前没有自动退避重试，失败后由用户调用 `/deliveries/{id}/retry`。
+
+### 14.6 飞书与加密
+
+- `notifications.py` 只实现飞书自定义机器人 Webhook，消息为纯文本（最多 15,000 字），可选 `timestamp`/`sign` 签名；请求超时由 `DELIVERY_TIMEOUT_SECONDS` 控制（默认 20 秒）。
+- `secret_box.py` 使用 Fernet 加密完整投递配置（Webhook 与签名密钥）。配置 `DELIVERY_ENCRYPTION_KEY` 时直接作为 Fernet 密钥；为空时由 `sha256("delivery:" + JWT_SECRET)` 派生。修改 `JWT_SECRET` 会导致既有密文无法解密，因此正式环境必须显式设置并备份独立密钥。
+- 响应只返回 `https://open.feishu.cn/.../****末4位`；日志与文档不得记录完整 Webhook 或签名密钥。
+
+### 14.7 接手后的真实验收入口
+
+当前 `backend/.env` 的本地测试环境没有真实飞书 Webhook；**不要**把 Webhook、签名密钥或 `.env` 提交到仓库。接手人可按以下步骤做真实验收，并保存脱敏后的运行/投递 ID：
+
+1. 在 `backend` 目录启动后端：`.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000`。
+2. 确认 `SCHEDULER_ENABLED=true`、`SCHEDULER_POLL_SECONDS=15`；设置 `DELIVERY_ENCRYPTION_KEY`（可用 Python 生成 Fernet key：`from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())`），启动后不要更换该密钥。
+3. 登录获取 JWT，向 `POST /api/v1/subscriptions` 创建一条 `NEWS` 订阅；请求体使用 `query`、`schedule_type`、`schedule_expr`、`timezone`、`delivery_channel=feishu`、`delivery.webhook` 等实际字段（示例见 `docs/api.md` 2.7）。
+4. 先调用 `POST /api/v1/subscriptions/{id}/run` 手动执行，记录返回的 `subscription_run_id`、`workflow_run_id`、`status`、`delivery` 和 `report`；用 `GET /api/v1/deliveries?subscription_id=...` 检查投递状态与掩码。
+5. 在真实飞书群确认收到一次摘要；再制造一次投递失败（例如临时使用无效但格式合法的 Webhook，或按团队安全方式模拟发送失败），确认只重试投递、不重新搜索或生成，并确认重试不会重复执行分析。
+6. 设置 60 秒 interval 订阅，等待至少一个调度周期，确认 `next_run_at` 更新、生成/无增量行为正确；重启后端，确认 `RUNNING`/`SENDING` 中断恢复符合预期；被中断的 `SENDING` 必须先人工核对飞书是否已收到再重试。
+7. 用 `GET /api/v1/subscriptions`、`/subscription-runs`、`/deliveries` 复核用户隔离与密钥脱敏；截图和交接记录不得包含完整 Webhook/密钥。
+
+离线回归命令（不需要真实飞书/搜索/Ollama）：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pytest -q tests/test_subscriptions.py
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+### 14.8 已知风险与下一步
+
+- 调度器是进程内单实例：多个后端进程会各自启动一个调度器；`execute_subscription` 的“无运行中任务”检查与插入不是数据库级原子操作，并发手动执行可能重复分析；`deliver_delivery` 也没有投递级互斥锁，并发重试可能重复发送。部署必须保持单进程，后续应增加活动运行唯一约束、数据库租约和投递锁。
+- `SENDING` 阶段崩溃时不能确认消息是否到达；当前只能把状态标为失败并人工核对，不能承诺端到端 exactly-once。
+- `DELIVERY_ENCRYPTION_KEY` 空值时由 `JWT_SECRET` 派生，修改 JWT 密钥会使已保存 Webhook 无法解密；正式环境应强制显式配置。
+- 当前仅 `NEWS` 主题、仅飞书；真实飞书验收、真实调度/重启验收、`subscription_manage`/`notification_push` Skill 封装尚未完成；订阅前端页已实现（见第 15 节）。
+- 下一步按第 7 节顺序：真实飞书与调度验收 → 订阅/推送 Skill 与 Agent 多步工具循环；竞品/渠道分析当前仅保留设计，待指导老师重新要求后按第 13 节实施。
+
+## 15. 订阅前端页面（2026-12-19 追加）
+
+- 实现文件：`frontend/src/views/SubscriptionsView.vue`、`frontend/src/api/subscriptions.js`、`frontend/src/router/index.js`（新增 `/subscriptions` 路由）、`frontend/src/views/ChatView.vue`（侧栏“订阅推送”入口）。
+- 页面能力：登录与路由守卫；订阅卡片和概览、空状态；新建/编辑弹窗（名称、查询词、固定间隔/Cron、时区、Webhook 与可选签名密钥密码输入、启用开关、示例填充、前端校验）；“立即执行”确认后调用真实 REST；启用/停用；运行记录和投递记录；`FAILED` 投递重试；401 登出；移动端适配；操作中的加载与错误提示。
+- 安全行为：编辑时不回显 Webhook，只显示后端返回的掩码；Webhook 留空表示保持原加密配置；创建/编辑由后端持久化并加密，前端不保存明文；页面不提供删除订阅，停用保留历史。
+- 验证（2026-12-19）：`npm run build` 通过（Vite 8.4.4，68 modules，约 674ms）；使用本机 Edge 无头浏览器和演示账号完成冒烟测试：登录、新建（禁用）、编辑、缺少 Webhook 的前端校验、立即执行确认取消、启用/停用；无 console/page error。冒烟测试使用虚拟 Webhook，未发送真实飞书消息；测试订阅已从数据库删除，未改动库中已有的“AI 商业资讯日报”订阅。
+- 运行方式：后端 `http://127.0.0.1:8000`；前端在 `frontend` 目录执行 `npm run dev` 后访问 `http://127.0.0.1:5173/`，点击侧栏“订阅推送”。真实飞书投递、真实 15 秒调度与重启恢复仍需按第 14.7 节验收，不得用本页的离线冒烟测试替代真实投递验收。

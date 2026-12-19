@@ -211,6 +211,7 @@ def test_search_and_ingest_uses_search_snippet_when_fetch_fails(monkeypatch) -> 
         rank=1,
         source="item.jd.com",
         platform="jd",
+        published_hint="3天前",
     )
     captured = []
 
@@ -238,6 +239,7 @@ def test_search_and_ingest_uses_search_snippet_when_fetch_fails(monkeypatch) -> 
     assert outcome.chunks[0].document_id == 21
     assert captured[0].content == result.snippet
     assert captured[0].source == "item.jd.com（搜索摘要）"
+    assert captured[0].publish_time is not None
     assert any(
         call.get("status") == "snippet_ingested" for call in outcome.tool_calls
     )

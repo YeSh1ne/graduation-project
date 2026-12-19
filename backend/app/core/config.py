@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     mcp_rate_limit_per_minute: int = 60
     mcp_audit_log: str = "./data/logs/mcp_audit.jsonl"
 
+    # 商业订阅：数据库保存配置，单实例轮询到期任务；测试可关闭后台调度。
+    scheduler_enabled: bool = True
+    scheduler_poll_seconds: int = 15
+    delivery_encryption_key: str = ""
+    delivery_timeout_seconds: float = 20.0
+
     # 本地 LLM 生成参数（Ollama /api/chat）。
     llm_num_ctx: int = 4096
     llm_max_tokens: int = 1024

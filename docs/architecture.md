@@ -1,6 +1,6 @@
 # 系统架构 v2
 
-> 版本：v2.6　日期：2026-12-19  
+> 版本：v2.8　日期：2026-12-19  
 > 业务口径：任务书中的“客户服务”按指导老师说明解释为商业信息、竞品/渠道分析与订阅推送，不是传统售后客服  
 > 对应范围：[scope.md](scope.md)  
 > 可视化版本：[architecture-v2.html](architecture-v2.html)  
@@ -229,26 +229,34 @@ Skill 不是单个 Prompt，而是一个可注册、可版本化、可评测的�
 ```yaml
 id: competitor_search
 name: 竞品公开信息检索
-version: 1.0.0
+version: 1.0.0                  # 设计目标，尚未实现
 description: 按竞品实体、时间范围和分析维度检索公开证据，不直接生成最终报告。
 entry: app.skills.competitor_search:run
 input_schema:
   type: object
   properties:
-    competitors: { type: array, items: { type: string } }
-    time_range: { type: string }
-    dimensions: { type: array, items: { type: string } }
-    limit: { type: integer }
-  required: [competitors]
+    query: { type: string, minLength: 2, maxLength: 500 }
+    competitors: { type: array, minItems: 2, maxItems: 4, items: { type: string } }
+    time_range: { type: string, enum: [week, month, quarter, year, all], default: month }
+    dimensions: { type: array, items: { type: string, enum: [product, pricing, financing, channel, market] } }
+    limit: { type: integer, minimum: 1, maximum: 3, default: 2 }
+    ingest: { type: boolean, default: false }
+  required: [query]
 output_schema:
   type: object
   properties:
+    status: { type: string }
+    competitors: { type: array }
+    entity_count: { type: integer }
+    dimensions: { type: array }
     count: { type: integer }
     results: { type: array }
+    evidence_matrix: { type: array }
+    search_calls: { type: integer }
     errors: { type: array }
 permissions: [business:competitor:read]
 data_scope: public       # 只检索公开资料；用户身份用于审计
-timeout_seconds: 30
+timeout_seconds: 180
 enabled: true
 ```
 
@@ -263,7 +271,7 @@ enabled: true
 - Skill 可以作为内部能力直接调用，也可以自动映射为 MCP 工具；
 - Skill 版本和当前启用版本写入 MySQL，调用记录关联版本。
 
-当前实现（2026-12-19 第一版）：开发环境使用与 ER 同构的 SQLite 表；启动加载 `app/skills/manifests/*.json`，代码中已有 `news_search` 和历史实验骨架 `cs_faq`。`cs_faq` 不再属于新核心口径，`competitor_search`、`channel_search`、`subscription_manage`、`notification_push` 均为设计目标、尚未实现。`backend/app/skills/registry.py` 负责版本、权限、JSON Schema、超时和 `tool_calls` 审计；REST 与 MCP 共用该执行器。只读 Skill 使用线程池执行超时，超时返回后底层线程无法强制终止，因此后续订阅修改、第三方推送等写操作必须增加幂等约束和状态回查，不能把超时直接当作未执行。管理员停用状态跨重启保留。
+当前实现（2026-12-19 第一版）：开发环境使用与 ER 同构的 SQLite 表；启动加载 `app/skills/manifests/*.json`，代码中已有 `news_search`、`subscription_search` 和历史实验骨架 `cs_faq`。`cs_faq` 不再属于新核心口径，`competitor_search`、`channel_search`、`subscription_manage`、`notification_push` 均为设计目标、尚未实现。`backend/app/skills/registry.py` 负责版本、权限、JSON Schema、超时和 `tool_calls` 审计；REST 与 MCP 共用该执行器。只读 Skill 使用线程池执行超时，超时返回后底层线程无法强制终止，因此后续订阅修改、第三方推送等写操作必须增加幂等约束和状态回查，不能把超时直接当作未执行。管理员停用状态跨重启保留。
 
 ### 5.3 Workflow Engine
 
@@ -299,12 +307,73 @@ enabled: true
 
 业务工作流状态：
 
-1. **商业资讯检索与问答 `business_news`**：`1.1.0` 已完成短期记忆、相关性追问和消息持久化的离线验证，真实搜索/Ollama 在线验收待做；语义查询改写、混合检索和重排仍属后续增强；
+1. **商业资讯检索与问答 `business_news`**：`1.1.0` 已完成短期记忆、相关性追问和消息持久化的离线验证，用户于 2026-12-19 确认真实搜索/Ollama 在线验收通过；语义查询改写、混合检索和重排仍属后续增强；
 2. **竞品分析 `competitor_analysis`（下一条核心流程，未实现）**：确认竞品实体与时间范围 → `competitor_search` 分实体检索 → 去重入库 → 按产品/价格/融资/渠道/市场动作构建证据矩阵 → 生成带引用对比 → 标注缺失信息与推断；
 3. **渠道分析 `channel_analysis`（目标流程，未实现）**：确认渠道与分析维度 → `channel_search` 检索公开规则、费用、用户触达和趋势证据 → 分渠道对比 → 生成带引用报告；
-4. **订阅分析与推送 `subscription_digest`（目标流程，未实现）**：读取订阅 → 按上次成功游标获取增量资料 → 去重 → 调用资讯/竞品/渠道工作流 → 生成摘要 → 第三方投递 → 保存运行与投递状态。
+4. **订阅分析与推送 `subscription_digest`（后端 MVP 已实现，真实飞书与调度验收未完成）**：`1.0.0` 已实现 `start → retrieve(subscription_search) → has_new_evidence → answer / no_change`；按上次成功游标排除已推送文档，无新增证据时不调用模型，有增量时生成带引用摘要并投递飞书。订阅接口、调度器、投递记录和离线测试见 `docs/handoff.md` 第 14 节。
 
-### 5.4 商业订阅、定时调度与第三方通知（设计目标，未实现）
+#### 5.3.1 竞品分析 MVP 实施设计（已细化，未实现）
+
+**范围与实体约束**
+
+- 第一版只做 2～4 个明确企业实体的对比，不根据一家企业自动猜测其竞品，不自动扩展到集团、品牌和产品型号的复杂层级。
+- `competitor_search` 必须接收 `query`；直接调用 Skill 时可另传 `competitors` 显式指定实体。未显式指定时，用确定性规则从“对比 A 和 B／A 与 B／A vs B”等表达中提取实体、去重并保持输入顺序，不调用额外 LLM。
+- 无法得到至少两个实体时返回 `NEED_ENTITIES`，搜索调用数为 0，由工作流要求用户补充；实体别名表只做少量可审计映射，不把模型猜测当作实体确认结果。
+- 默认维度为 `product`、`financing`、`channel`，可选 `pricing`、`market`。默认时间范围为 `month`；时间词进入搜索查询，已知发布时间用于过滤，未知时间只能作为 `DATE_UNKNOWN` 补充证据，不计入严格时间窗口覆盖。
+
+**检索与调用预算**
+
+1. 对每个“实体 × 维度”生成一条带实体、维度词和时间词的查询，复用现有百度优先、360 兜底爬虫；不使用搜索 API 或元搜索服务。
+2. 默认两个实体、三个维度，共 6 次搜索。每次取前 2 个候选，矩阵每个单元格最多保留 1 条最相关证据，保证 Prompt 规模可控。
+3. 最大允许 12 次搜索；`实体数 × 维度数 > 12` 时在搜索前返回 `QUERY_BUDGET_EXCEEDED`，要求减少实体或维度，不静默丢弃用户要求的维度。
+4. 搜索按顺序执行并复用现有限频、robots、验证码识别和正文抓取回退，不并发轰击搜索引擎。单个单元格失败只记录该格错误，继续其他格；全局 Skill 异常才使工作流节点失败。
+5. 正式工作流固定 `ingest=true`，公开正文去重入库后回查；直接 Skill 默认 `ingest=false`，仅预览搜索结果。沿用现有内容哈希和来源 URL 去重，不新建竞品专用文档表。
+
+**证据归属与矩阵**
+
+- 每条候选必须同时通过实体门和维度门：标题/正文命中实体或其已配置别名，且命中对应维度关键词。只提到另一实体的内容不能归入当前单元格，避免交叉错配。
+- 同一文档可以支持多个单元格，但每个单元格独立记录实体、维度、查询和引用；稳定排序为“实体输入顺序 × 维度配置顺序”。
+- `results` 保存扁平化、可转换为 `RetrievedChunk` 的证据，标题带实体和维度标签；`evidence_matrix` 保存结构化覆盖状态，供 Prompt、运行审计和后续前端表格复用。
+
+```json
+{
+  "entity": "宁德时代",
+  "dimension": "financing",
+  "status": "COVERED",
+  "evidence_count": 1,
+  "chunk_ids": [301],
+  "citation_indexes": [1],
+  "search_query": "宁德时代 融资 最近一个月",
+  "missing_reason": null
+}
+```
+
+单元格状态为 `COVERED`、`MISSING`、`SEARCH_FAILED`、`DATE_UNKNOWN`。`MISSING` 表示搜索完成但未取得合格证据，`SEARCH_FAILED` 表示搜索或抓取异常，两者不得混写为“该公司没有发生相关事件”。
+
+**工作流与 Prompt**
+
+```text
+start
+→ memory（复用最近 6 条历史与相关性追问）
+→ retrieve（competitor_search，ingest=true）
+→ has_entities（entity_count >= 2）
+→ has_evidence（count > 0）
+→ answer（competitor_analysis_v1）
+→ end
+
+实体不足：has_entities → need_entities
+证据为空：has_evidence → no_evidence
+```
+
+- 现有引擎无需循环或并行节点；批处理边界放在 `competitor_search` 内，实体、维度和证据矩阵均在运行状态中可审计。
+- 执行器需要按 `prompt_id` 分派 Prompt：原 `rag_answer_v1` 保持不变，新 `competitor_analysis_v1` 额外接收证据矩阵。报告结构固定为“分析范围 → 对比表 → 有证据的关键异同 → 缺失与检索异常”。
+- 只要至少一条合格证据即可生成**部分报告**，但必须逐实体、逐维度标明空缺；不得自动评选“全面领先者”，不得用一家企业资料推断另一家企业，也不得把 `MISSING` 写成否定事实。
+- 引用编号与扁平化 `results` 一致，仍通过 `select_used_citations()` 只保留正文实际引用。`persist_conversation=true`、会话归属、成功落库和失败不写半截消息的规则与 `business_news 1.1.0` 一致。
+- MVP 不新增数据库表；证据矩阵保存在 `workflow_runs.state.nodes.retrieve.result`，文档与切片复用现有表。后续订阅只保存竞品实体和分析配置，并复用该工作流。
+
+### 5.4 商业订阅、定时调度与第三方通知（后端 MVP 已实现）
+
+> 当前实现（2026-12-19）：订阅 CRUD、启停、interval/cron、时区、手动执行、15 秒数据库轮询、飞书自定义机器人投递、投递记录与重投、Fernet 加密和 8 项订阅专项离线测试已完成；前端订阅页（`/subscriptions`，创建/编辑/启停/立即执行/记录与失败重投）已实现，详见 `docs/handoff.md` 第 14、15 节与 `docs/api.md` 第 2.7 节。当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`；真实飞书验收、真实调度/重启验收、`subscription_manage` / `notification_push` Skill 尚未完成。以下 5.4.1～5.4.3 保留目标设计和扩展方向，具体差异见 5.4.2、5.4.3 末尾。
 
 #### 5.4.1 用户侧使用方式
 
@@ -339,9 +408,11 @@ enabled: true
 - 搜索、分析、投递分别记录状态。分析成功但推送失败时只重试投递，不重复抓取和生成；
 - 首期不承诺多实例分布式调度，部署文档必须禁止多个后端进程同时运行同一调度器。
 
+**当前实现与差距（2026-12-19）**：`backend/app/scheduler.py` 使用模块级 `AsyncIOScheduler`，默认每 15 秒按数据库 `next_run_at` 扫描到期订阅；应用启动时 `start_scheduler()` 先调用 `recover_interrupted_runs()`，将中断的 `SENDING` 投递标为 `FAILED`、中断的 `RUNNING` 运行标为 `FAILED`。`subscription_id + scheduled_at` 与投递幂等键已建立，手动执行和定时执行共用执行链路；定时执行会先推进 `next_run_at`，若存在 `RUNNING` 或 `DELIVERY_FAILED` 运行则跳过并返回冲突日志。**当前没有数据库级执行租约、投递级互斥锁、自动退避重试和多 worker 协调**；`execute_subscription` 的并发检查不是原子操作，`deliver_delivery` 并发重试可能重复发送，因此只允许单后端实例运行。`SENDING` 阶段崩溃时无法确认消息是否到达，只能人工核对后重试，不能承诺端到端 exactly-once。
+
 #### 5.4.3 第三方消息适配
 
-定义统一 `NotificationChannel.send()` 接口，首版实现飞书、钉钉、企业微信中的一种机器人 Webhook，其他平台实现同一接口即可扩展。搜索仍只使用百度/360 爬虫；这里的 Webhook 仅用于消息投递，不属于搜索 API。
+当前仅实现 `feishu` 适配器（`backend/app/services/notifications.py`）：校验飞书自定义机器人 HTTPS Webhook、纯文本消息（最多 15,000 字）和可选签名，投递配置加密保存、接口返回掩码。目标中的统一 `NotificationChannel.send()` 多平台接口以及钉钉、企业微信适配尚未抽象和实现。搜索仍只使用百度/360 爬虫；这里的 Webhook 仅用于消息投递，不属于搜索 API。
 
 推送内容以纯文本摘要为最低兼容格式：订阅名称、数据时间范围、3～5 条关键结论、实际来源链接、生成时间和 `run_id`。富文本卡片属于增强项。Webhook 与签名密钥加密保存或放入服务端安全配置，前端只显示掩码，日志不得记录完整地址或密钥；第三方返回、重试次数和投递时间写入 `deliveries`。
 
@@ -481,7 +552,7 @@ enabled: true
 - [Ollama qwen3.5:9b](https://registry.ollama.com/library/qwen3.5:9b)
 - [Ollama qwen3.8:27b-q4_K_M](https://registry.ollama.com/library/qwen3.8:27b-q4_K_M)
 
-## 9. 实现快照：RAG、Skill、商业资讯工作流与 MCP（2026-12-19）
+## 9. 实现快照：RAG、Skill、工作流、订阅摘要与 MCP（2026-12-19）
 
 当前已经打通“知识库检索/搜索兜底 → 资料入库 → Prompt 组装 → 本地模型流式回答 → 引用与消息落库”的最小链路，用于尽早验证技术可行性和接口形态；它还不是完整的 Agent 系统：
 
@@ -490,12 +561,12 @@ enabled: true
 - 检索：`BAAI/bge-m3` 在 CPU 上编码，Chroma 使用余弦距离；检索候选池默认 20 条，先按 0.55 相似度阈值过滤，再按文档/来源链接去重，最多返回 5 个唯一来源；`RAG_KB_STRONG_SCORE=0.66` 是每轮决定直接回答的门槛；回答 SSE 与历史消息只展示正文实际引用的来源；`bge-reranker-base` 重排与 BM25 混合检索留到下一阶段；
 - 通用搜索：每轮先按查询意图分类并判断知识库置信度；非商品问题强命中可直接回答，否则搜索；商品问题强制重新检索。非商品及商品发现类走通用搜索（仅百度+360 搜索引擎爬虫），具体商品/价格类先按平台别名选择京东、淘宝/天猫、拼多多（未提及时默认全选）做平台域名限定检索，平台结果为空时回退通用搜索。随后抓取公开网页、提取正文、按内容哈希去重、入库并限定新文档回查。京东商品页结果存在波动，淘宝/天猫可取得带摘要的商品页，拼多多公开索引目前无商品详情页。公开页面多为 JS 壳，普通抓取失败时先用本机 Edge/Chrome 无头浏览器渲染（默认移动端，遵守 robots 并识别登录/验证码/频控页），仍失败才使用已通过最小长度校验的搜索摘要作为受限证据入库。爬虫模式已实测（百度/360 解析、百度跳转还原、验证码检测、百度失败回退 360、兜底抓取入库）；百度结果页 robots 禁止通用爬虫且可能触发验证码，因此百度是用户明确选择的实验性例外，不保证持续可用。搜索失败会在 Prompt 中说明“检索暂时失败”，不冒充“没有资料”；
 - 认证与会话：`POST /api/v1/auth/register`、`POST /api/v1/auth/login`、`GET /api/v1/auth/me` 已实现，密码使用 bcrypt 哈希，JWT 为 HS256；`/api/v1/sessions` 提供会话列表、新建、详情、重命名、归档和消息分页，并按用户隔离数据；
-- Skill Registry：已实现 manifest 注册、版本回滚、启停、权限、Schema、超时与调用审计，代码内置 `news_search` 和历史实验骨架 `cs_faq`，REST 与 MCP 可独立调用；新核心 `competitor_search`、`channel_search`、订阅和推送 Skill 尚未实现，尚无完整 Agent 多步工具循环，额度/Redis 尚未实现；
-- 工作流：已有 `workflows`、`workflow_versions`、`workflow_runs` 和轻量执行器，支持定义校验、版本注册、逐节点状态持久化、条件分支、按配置重试、失败及人工等待状态；`business_news 1.1.0` 固定 `news_search(ingest=true)`，无证据不调用模型，有证据生成带实际引用的非流式回答；新增 `memory` 节点，以最近 6 条历史、明确指代和词面相关性支持追问，并隔离无关新话题；人工恢复和取消接口尚未提供；
+- Skill Registry：已实现 manifest 注册、版本回滚、启停、权限、Schema、超时与调用审计，代码内置 `news_search`、`subscription_search` 和历史实验骨架 `cs_faq`，REST 与 MCP 可独立调用；新核心 `competitor_search`、`channel_search`、`subscription_manage`、`notification_push` 尚未实现，尚无完整 Agent 多步工具循环，额度/Redis 尚未实现；
+- 工作流：已有 `workflows`、`workflow_versions`、`workflow_runs` 和轻量执行器，支持定义校验、版本注册、逐节点状态持久化、条件分支、按配置重试、失败及人工等待状态；`business_news 1.1.0` 固定 `news_search(ingest=true)`，无证据不调用模型，有证据生成带实际引用的非流式回答；新增 `memory` 节点，以最近 6 条历史、明确指代和词面相关性支持追问，并隔离无关新话题；`subscription_digest 1.0.0` 已实现增量检索、无新增不调用模型、摘要生成和失败状态；人工恢复和取消接口尚未提供；
 - 对话：`POST /api/v1/chat/stream` 按 `docs/api.md` 输出，必须携带 JWT；检索/搜索调用摘要写入消息 `tool_calls`，聊天仍使用原 RAG 编排和最近 6 条基础历史，尚未自动路由到 Skill Registry/Workflow，其 `run_id` 仍为 `null`；独立 `/workflows/business_news/run` 返回真实 `run_id`，传入本人 ACTIVE 会话时成功后写入本轮 user/assistant 消息，无会话时保持无状态；
 - MCP：与后端同进程的 Streamable HTTP 服务，入口 `/mcp`，API Key 鉴权、每分钟 60 次限流和 JSONL 审计；已注册 `kb_search`、`skill_list`、`skill_invoke`、`web_search`、`search_and_ingest`、`kb_stats`；已用外部 MCP 客户端验证工具列表和知识库调用，新增 Skill 工具由离线测试验证。当前单 Key、明文环境变量、无 scope，stdio 尚未实现；
 - 测试用示例资料：`backend/app/eval/datasets/sample_docs.jsonl` 是虚构演示资料，只用于离线测试，不代表当前知识库内容；
-- 已验证：200 篇种子文档入库为 1803 个切片，SQLite 与 Chroma 均已校验；查询“最近人工智能行业有哪些重要融资事件？”可通过 SSE 命中钛媒体文章，并返回带标题、来源、URL 和发布时间的引用；后端 107 项测试通过（2026-12-19，含搜索/RAG 回归、Skill 与商业资讯工作流），语法检查和前端生产构建通过。12 项工作流专项测试使用离线搜索/模型替身，覆盖相关追问、无关话题切换、6 条窗口、成功消息落库及会话边界；真实百度/360 + 入库 + Ollama 在线端到端验收尚未执行；
+- 已验证：200 篇种子文档入库为 1803 个切片，SQLite 与 Chroma 均已校验；查询“最近人工智能行业有哪些重要融资事件？”可通过 SSE 命中钛媒体文章，并返回带标题、来源、URL 和发布时间的引用；后端 115 项测试通过（2026-12-19，含搜索/RAG 回归、Skill、商业资讯工作流与订阅专项 8 项），语法检查和前端生产构建通过。12 项工作流专项测试使用离线搜索/模型替身，覆盖相关追问、无关话题切换、6 条窗口、成功消息落库及会话边界；用户已于 2026-12-19 确认商业资讯真实百度/360 + 入库 + Ollama 在线端到端验收通过；该结论依据用户验收反馈，运行 run_id 与结果快照未归档。订阅摘要仅完成离线测试与接口核对，真实飞书投递、真实调度与重启恢复尚未验收；
 - Chroma 索引：采集/入库 CLI 与后端 lifespan 退出时会调用 `close_chroma_client()`，避免 Windows 上进程异常结束导致 HNSW 索引不完整；Chroma 是 SQLite 中元数据和切片的可重建投影。
 
-下一步优先级：商业资讯工作流真实搜索与 Ollama 在线验收 → `competitor_search` 与 `competitor_analysis` → `channel_search` 与 `channel_analysis` → 订阅调度与至少一种第三方推送 → Agent 多步工具循环 → 30~50 题阶段性评测集与 BM25/RRF/Reranker 混合检索 → Token 额度/Redis。上述竞品、渠道、订阅和推送目前仅为设计，不因本次文档更新而视为已经实现。
+下一步优先级：先完成订阅摘要的真实飞书投递与真实调度/重启验收 → `subscription_manage` / `notification_push` Skill 与 Agent 多步工具循环 → Token 额度/Redis → 若指导老师重新要求，再按第 5.3.1 节/第 13 节启动 `competitor_search` 与竞品、渠道分析（当前仅保留设计）→ 30~50 题阶段性评测集与 BM25/RRF/Reranker 混合检索。订阅前端页已实现（见 `docs/handoff.md` 第 15 节）；真实飞书与订阅调度验收是当前订阅部分唯一未完成的端到端验证；不得把竞品/渠道设计写成已实现成果。

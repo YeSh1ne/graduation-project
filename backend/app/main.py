@@ -1,7 +1,7 @@
 """FastAPI 入口。
 
 当前已挂载健康检查、JWT 认证、会话、RAG 对话、Skill Registry
-与商业资讯工作流；后续按 docs/api.md 继续挂载 account / admin。
+与商业资讯工作流、商业订阅摘要和飞书投递；后续按 docs/api.md 继续挂载 account / admin。
 """
 
 from contextlib import asynccontextmanager
@@ -14,6 +14,7 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.sessions import router as sessions_router
 from app.api.skills import router as skills_router
+from app.api.subscriptions import router as subscriptions_router
 from app.api.workflows import router as workflows_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
@@ -22,6 +23,7 @@ from app.db.session import init_db
 from app.mcp_server.middleware import MCPProxyMiddleware
 from app.mcp_server.server import create_mcp_server
 from app.rag.vector_store import close_chroma_client
+from app.scheduler import start_scheduler, stop_scheduler
 from app.skills.registry import register_configured_skills
 from app.workflows.registry import register_configured_workflows
 
@@ -34,6 +36,7 @@ async def lifespan(_: FastAPI):
     init_db()
     register_configured_skills()
     register_configured_workflows()
+    start_scheduler()
     server = create_mcp_server()
     mcp_state["server"] = server
     try:
@@ -42,13 +45,14 @@ async def lifespan(_: FastAPI):
         async with server.session_manager.run():
             yield
     finally:
+        stop_scheduler()
         mcp_state.pop("app", None)
         mcp_state.pop("server", None)
         close_chroma_client()
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.6.0",
+    version="0.7.0",
     description="商业资讯与客户服务的 Agent 系统 API",
     lifespan=lifespan,
 )
@@ -68,6 +72,7 @@ app.include_router(sessions_router)
 app.include_router(chat_router)
 app.include_router(skills_router)
 app.include_router(workflows_router)
+app.include_router(subscriptions_router)
 
 
 @app.get("/", tags=["system"])

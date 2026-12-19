@@ -25,6 +25,7 @@ from app.rag.text import clean_text, sha256_text
 from app.search.base import SearchError, SearchNotConfigured, SearchResult
 from app.search.browser import fetch_rendered_page
 from app.search.crawler import fetch_page, save_snapshot
+from app.search.dates import parse_published_hint
 from app.search.platforms import search_ecommerce_platforms
 from app.search.service import available_engines, result_dedupe_key, search_web
 
@@ -109,7 +110,7 @@ def _save_search_snippet(
         content=snippet,
         source=f"{result.source or result.platform or 'Web'}（搜索摘要）",
         source_url=result.url,
-        publish_time=None,
+        publish_time=parse_published_hint(result.published_hint),
         category=plan.document_category,
     )
     try:
@@ -275,7 +276,7 @@ def _ingest_search_results(
             content=page.content,
             source=page.source or result.source or "Web",
             source_url=page.url,
-            publish_time=page.publish_time,
+            publish_time=page.publish_time or parse_published_hint(result.published_hint),
             category=plan.document_category,
         )
         try:
