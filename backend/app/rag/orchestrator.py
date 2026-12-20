@@ -1,8 +1,12 @@
 """知识库优先、搜索兜底的检索编排。
 
 流程：先查本地 Chroma 知识库；没有达到阈值的片段时，才调用查询分类、
-通用搜索（百度/360 搜索引擎爬虫）、公开网页抓取、清洗入库，
-再限定在新入库文档中回查。
+通用搜索（百度/360 搜索引擎爬虫，百度优先、360 兜底）、公开网页抓取、
+清洗入库，再限定在新入库文档中回查。
+
+如果通用搜索（含电商平台检索及通用搜索回退）没有取得可用结果——搜索为空、
+全部引擎失败或抓取后没有可入库片段——则降级到固定来源站点（中国新闻网、
+钛媒体）的公开列表 / RSS / 栏目页，按查询关键词查找相关文章并入库回查。
 所有步骤都会记录为 tool_calls，便于 Agent 审计与论文复现。
 """
 
@@ -19,6 +23,7 @@ from app.agent.query_router import QueryCategory, QueryPlan, classify_query
 from app.core.config import settings
 from app.db import SessionLocal
 from app.db.models import Document
+from app.rag.fixed_sites import search_fixed_sites
 from app.rag.ingest import RawDocument, ingest_document
 from app.rag.retriever import RetrievedChunk, retrieve
 from app.rag.text import clean_text, sha256_text
@@ -340,6 +345,131 @@ def _ingest_search_results(
     return chunks, fetched, ingested, len(results)
 
 
+def _ingest_fixed_site_documents(
+    question: str,
+    documents: list[RawDocument],
+    plan: QueryPlan,
+    *,
+    top_k: int | None,
+    calls: list[dict[str, Any]],
+    errors: list[str],
+) -> tuple[list[RetrievedChunk], int]:
+    """把固定站点命中的文章入库，并限定在这些新文档中回查。"""
+    document_ids: list[int] = []
+    ingested = 0
+    for raw in documents:
+        existing_id = (
+            _document_id_by_url(raw.source_url) if raw.source_url else None
+        )
+        if existing_id is not None:
+            document_ids.append(existing_id)
+            calls.append(
+                {
+                    "tool": "web_fetch",
+                    "url": raw.source_url,
+                    "status": "reused",
+                    "document_id": existing_id,
+                }
+            )
+            continue
+        try:
+            pieces = ingest_document(raw, default_category=plan.document_category)
+        except Exception as exc:  # noqa: BLE001 - 单篇入库失败不影响其它站点文章
+            logger.warning("固定站点文章入库失败 %s：%s", raw.source_url, exc)
+            errors.append(f"入库失败 {raw.source_url}: {exc}")
+            calls.append(
+                {
+                    "tool": "web_fetch",
+                    "url": raw.source_url,
+                    "status": "ingest_error",
+                    "error": str(exc),
+                }
+            )
+            continue
+        content_hash = sha256_text(clean_text(raw.content))
+        document_id = _document_id_by_hash(content_hash)
+        if document_id is not None:
+            document_ids.append(document_id)
+        if pieces is not None:
+            ingested += 1
+        calls.append(
+            {
+                "tool": "web_fetch",
+                "url": raw.source_url,
+                "status": "ingested" if pieces is not None else "duplicate",
+                "document_id": document_id,
+                "chunks": pieces,
+                "site_fallback": True,
+            }
+        )
+
+    unique_ids = sorted(set(document_ids))
+    if not unique_ids:
+        return [], ingested
+    chunks = retrieve(
+        question,
+        top_k=top_k,
+        min_score=0.0,
+        document_ids=unique_ids,
+    )
+    calls.append(
+        {
+            "tool": "kb_refresh",
+            "document_ids": unique_ids,
+            "hits": len(chunks),
+            "site_fallback": True,
+        }
+    )
+    return chunks, ingested
+
+
+def _fixed_site_fallback(
+    question: str,
+    plan: QueryPlan,
+    *,
+    top_k: int | None,
+    calls: list[dict[str, Any]],
+    errors: list[str],
+) -> tuple[list[RetrievedChunk], int]:
+    """通用搜索没有可用结果时，到中国新闻网、钛媒体按关键词查找。"""
+    if not settings.fixed_site_fallback_enabled:
+        calls.append({"tool": "fixed_site_search", "status": "disabled"})
+        return [], 0
+    if plan.category is QueryCategory.PRODUCT_PRICE:
+        calls.append(
+            {
+                "tool": "fixed_site_search",
+                "status": "skipped",
+                "reason": "product_price_requires_fresh_search",
+            }
+        )
+        return [], 0
+    try:
+        fixed = search_fixed_sites(question)
+    except Exception as exc:  # noqa: BLE001 - 固定站点失败不能让聊天接口崩溃
+        logger.exception("固定站点检索失败")
+        errors.append(f"固定站点检索失败：{exc}")
+        calls.append({"tool": "fixed_site_search", "status": "error", "error": str(exc)})
+        return [], 0
+    calls.extend(fixed.tool_calls)
+    errors.extend(fixed.errors)
+    if not fixed.documents:
+        return [], 0
+    try:
+        return _ingest_fixed_site_documents(
+            question,
+            fixed.documents,
+            plan,
+            top_k=top_k,
+            calls=calls,
+            errors=errors,
+        )
+    except Exception as exc:  # noqa: BLE001 - 入库/回查失败保持无证据
+        logger.exception("固定站点文章入库/回查失败")
+        errors.append(f"固定站点文章入库失败：{exc}")
+        return [], 0
+
+
 def search_and_ingest(
     question: str,
     *,
@@ -347,7 +477,7 @@ def search_and_ingest(
     top_k: int | None = None,
     max_pages: int | None = None,
 ) -> SearchOutcome:
-    """执行“分类 → 搜索 → 抓取 → 入库 → 新文档回查”，不做 KB 预检。"""
+    """执行“分类 → 搜索（百度→360→固定站点）→ 抓取 → 入库 → 新文档回查”。"""
     query = " ".join(question.split()).strip()
     if not query:
         return SearchOutcome(mode="none", errors=["查询不能为空"])
@@ -459,26 +589,19 @@ def search_and_ingest(
                         "error": str(exc),
                     }
                 )
-                return SearchOutcome(
-                    mode="none",
-                    category=plan.category.value,
-                    search_query=plan.search_query,
-                    engines=plan.engines,
-                    platforms=platforms,
-                    errors=[*errors, str(exc)],
-                    tool_calls=calls,
+                errors.append(str(exc))
+            else:
+                calls.append(
+                    {
+                        "tool": "web_search",
+                        "query": query,
+                        "engines": list(generic_engines),
+                        "platforms": list(platforms),
+                        "status": "ok",
+                        "results": len(results),
+                        "fallback": True,
+                    }
                 )
-            calls.append(
-                {
-                    "tool": "web_search",
-                    "query": query,
-                    "engines": list(generic_engines),
-                    "platforms": list(platforms),
-                    "status": "ok",
-                    "results": len(results),
-                    "fallback": True,
-                }
-            )
     else:
         try:
             results = search_web(
@@ -517,26 +640,19 @@ def search_and_ingest(
                     "error": str(exc),
                 }
             )
-            return SearchOutcome(
-                mode="none",
-                category=plan.category.value,
-                search_query=plan.search_query,
-                engines=plan.engines,
-                platforms=platforms,
-                errors=[str(exc)],
-                tool_calls=calls,
+            errors.append(str(exc))
+        else:
+            calls.append(
+                {
+                    "tool": "web_search",
+                    "query": plan.search_query,
+                    "engines": list(plan.engines),
+                    "platforms": list(platforms),
+                    "status": "ok",
+                    "results": len(results),
+                }
             )
-        calls.append(
-            {
-                "tool": "web_search",
-                "query": plan.search_query,
-                "engines": list(plan.engines),
-                "platforms": list(platforms),
-                "status": "ok",
-                "results": len(results),
-            }
-        )
-    if not results:
+    if not results and not settings.search_fetch_enabled:
         return SearchOutcome(
             mode="none",
             category=plan.category.value,
@@ -561,20 +677,38 @@ def search_and_ingest(
             tool_calls=calls,
         )
 
-    try:
-        chunks, fetched, ingested, search_results = _ingest_search_results(
+    chunks: list[RetrievedChunk] = []
+    fetched = 0
+    ingested = 0
+    search_results = len(results)
+    if results:
+        try:
+            chunks, fetched, ingested, search_results = _ingest_search_results(
+                query,
+                results,
+                plan,
+                top_k=top_k,
+                max_pages=max_pages,
+                calls=calls,
+                errors=errors,
+            )
+        except Exception as exc:  # noqa: BLE001 - 编排失败不能让聊天接口崩溃
+            logger.exception("搜索结果抓取/入库失败")
+            errors.append(str(exc))
+            chunks, fetched, ingested, search_results = [], 0, 0, len(results)
+
+    if not chunks:
+        # 通用搜索为空、全部引擎失败或抓取后没有可用片段：
+        # 最后到固定来源站点（中国新闻网、钛媒体）按关键词查找并入库。
+        fixed_chunks, fixed_ingested = _fixed_site_fallback(
             query,
-            results,
             plan,
             top_k=top_k,
-            max_pages=max_pages,
             calls=calls,
             errors=errors,
         )
-    except Exception as exc:  # noqa: BLE001 - 编排失败不能让聊天接口崩溃
-        logger.exception("搜索结果抓取/入库失败")
-        errors.append(str(exc))
-        chunks, fetched, ingested, search_results = [], 0, 0, len(results)
+        chunks = fixed_chunks
+        ingested += fixed_ingested
 
     return SearchOutcome(
         chunks=chunks,

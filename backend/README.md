@@ -2,7 +2,7 @@
 
 > 业务设计调整（2026-12-19）：按指导老师说明，“客户服务”改为商业信息、竞品/渠道分析与订阅推送。当前订阅摘要推送后端 MVP 已实现：`subscription_search`、`subscription_digest`、订阅 CRUD、持久化调度、飞书机器人 Webhook、运行与投递记录及失败重试；真实飞书在线验收尚未完成，前端订阅页已实现（`/subscriptions`），竞品/渠道分析暂缓。
 
-当前状态（2026-12-19）：已打通通用搜索兜底与 RAG 链路——每轮按问题类型与知识库置信度判断是否重新检索，需要时只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），抓取公开网页（普通抓取失败时可按配置用无头浏览器渲染，再失败用搜索摘要兜底）、清洗并入库，再限定新文档回查；同时提供同进程 MCP Streamable HTTP 服务。搜索层不调用搜索 API 或元搜索服务。种子知识库为 200 篇真实商业资讯（中国新闻网 100 篇、钛媒体 100 篇，入库 1803 个切片），已接入 JWT 注册/登录/me、会话与消息接口、最小登录聊天页；运行使用 SQLite（开发）+ 嵌入式 Chroma + Ollama，不依赖 MySQL/Redis/Docker。业务接口按 [../docs/api.md](../docs/api.md) 逐步实现。
+当前状态（2026-12-20）：已打通通用搜索兜底与 RAG 链路——每轮按问题类型与知识库置信度判断是否重新检索，需要时先使用百度、360 搜索引擎爬虫（百度优先、360 兜底），抓取公开网页（普通抓取失败时可按配置用无头浏览器渲染，再失败用搜索摘要兜底）、清洗并入库，再限定新文档回查；**如果百度、360（含平台检索与通用搜索回退）都没有可用结果，非商品问题再降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词查找相关文章并入库回查（来源标注“中国新闻网（站内检索）”/“钛媒体（站内检索）”）；两个固定站点也无匹配结果时才回答“检索暂时失败”**；同时提供同进程 MCP Streamable HTTP 服务。搜索层不调用搜索 API 或元搜索服务。**知识库只保留搜索入库的真实商业资讯，固定来源种子批次（中国新闻网/钛媒体）已于 2026-12-20 从知识库移除；当前开发库为 35 篇搜索入库文档、85 个切片，原始种子快照仅作历史存档。** 已接入 JWT 注册/登录/me、会话与消息接口、最小登录聊天页；运行使用 SQLite（开发）+ 嵌入式 Chroma + Ollama，不依赖 MySQL/Redis/Docker。业务接口按 [../docs/api.md](../docs/api.md) 逐步实现。
 
 > 技术栈：FastAPI + Uvicorn，Windows 原生可运行，不需要 Linux/WSL2。
 
@@ -63,13 +63,13 @@ ollama list
 ollama pull qwen3.5:9b
 ```
 
-2. 准备种子知识库（当前已入库 200 篇；重跑或换机器时执行）。当前主要数据入口已改为通用搜索兜底，下面的固定来源采集器作为种子数据和站点适配器保留：
+2. 准备知识库（当前开发库已有 35 篇搜索入库文档 / 85 个切片；新机器或空库可跳过预置，直接提问触发按需搜索入库）。知识库不再预置中国新闻网/钛媒体种子批次，`app.rag.collectors` 仅作为历史采集器与站点适配器保留，不参与当前知识库。需要清理旧库中残留的固定来源种子文档时执行：
 
 ```powershell
-.\.venv\Scripts\python.exe -m app.rag.collectors --limit-per-source 100 --replace
+.\.venv\Scripts\python.exe -m app.rag.collectors --remove-seed
 ```
 
-`--replace` 只清理知识库的 documents、chunks 与 Chroma 向量，不会删除账号、会话和消息；运行前先停止后端，避免多个进程同时写 Chroma。采集与入库细节见下文“种子知识库：固定来源采集与入库”。`app/eval/datasets/sample_docs.jsonl` 是用于离线测试的虚构示例集，不要与真实知识库混用。
+`--remove-seed` 只删除 `source` 为中国新闻网/钛媒体的文档、切片与 Chroma 向量，保留搜索入库文档与账号/会话/消息；运行前先停止后端，避免多个进程同时写 Chroma。`--replace` 会清空整个知识库（documents、chunks 与向量，不删除账号、会话和消息），只在确需重建时使用；历史种子采集命令 `python -m app.rag.collectors --limit-per-source 100 --replace` 仅用于论文复现旧种子批次，不得再对当前知识库执行。`app/eval/datasets/sample_docs.jsonl` 是用于离线测试的虚构示例集，不要与真实知识库混用。
 
 3. 启动后端：
 
@@ -109,25 +109,24 @@ curl.exe -N -X POST "http://127.0.0.1:8000/api/v1/chat/stream" `
 
 浏览器端打开 `http://127.0.0.1:8000/docs` 也可以调用 `/api/v1/chat/stream`，但需要先登录并点击 **Authorize** 填入 Bearer Token；Swagger 的流式页面不一定适合观察逐事件输出，调试时优先使用上面的脚本。
 
-当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，内置 `news_search`、`cs_faq`；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录。原 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；完整的 Agent 多步工具循环和额度/Redis 尚未启用。当前种子知识库由 200 篇真实资讯构成；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
+当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，内置 `news_search`、`cs_faq`；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录。原 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；完整的 Agent 多步工具循环和额度/Redis 尚未启用。当前知识库只由搜索入库资料构成（2026-12-20 开发库为 35 篇 / 85 个切片，固定来源种子文档已移除）；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
 
-## 种子知识库：固定来源采集与入库
+## 历史种子采集器（已不再作为知识库来源）
 
-当前种子知识库（2026-12-16；固定来源只用于种子批次，新的数据由通用搜索兜底按需抓取）：
+2026-12-20 起，知识库只保留通用搜索按需抓取并入库的资料；中国新闻网/钛媒体的固定来源种子批次已从知识库移除，本节仅保留历史采集记录与复现说明：
 
-- 来源：中国新闻网财经滚动页 100 篇；钛媒体 100 篇（RSS 19 篇 + 页面正文 81 篇）。
-- 原始数据：`data/raw/real_news.jsonl` 共 200 篇、200 个唯一 URL、发布时间完整，正文 122–12,484 字符；原始快照保存在 `data/raw/news/chinanews`（100 个 `.shtml`）和 `data/raw/news/tmtpost`（81 个 `.html` + 1 个 RSS `.xml`）。
-- 入库结果：SQLite 中 200 个 documents、1803 个 chunks；Chroma collection `business_knowledge` count=1803。Embedding 使用 `BAAI/bge-m3`（CPU），切片 400 字、重叠 80 字。
-- 可复现命令：
+- 历史种子批次（2026-12-16）：来源为中国新闻网财经滚动页 100 篇、钛媒体 100 篇（RSS 19 篇 + 页面正文 81 篇），原始 JSONL `data/raw/real_news.jsonl` 与快照 `data/raw/news/chinanews`（100 个 `.shtml`）、`data/raw/news/tmtpost`（81 个 `.html` + 1 个 RSS `.xml`）作为历史存档保留，**不参与当前检索**。注意 12-18 一次每源 5 篇的采集曾覆盖该 JSONL（现存 10 行），因此当前开发库的种子文档仅剩过 5+5 篇，已随 2026-12-20 清理一并删除。
+- 当前知识库（2026-12-20 校验）：SQLite `documents=35`、`chunks=85`；Chroma collection `business_knowledge` count=85，向量 ID 与切片 `vector_id` 一一对应；来源均为历次通用搜索入库（含标注“（搜索摘要）”的受限摘要）。Embedding 使用 `BAAI/bge-m3`（CPU），切片 400 字、重叠 80 字。此后当百度/360 与平台检索都没有可用结果时，运行期可继续通过固定站点降级（中国新闻网/钛媒体）按查询关键词入库，来源标注为“中国新闻网（站内检索）”/“钛媒体（站内检索）”；它们属于运行期降级入库文档，`--remove-seed` 不会删除（该命令只匹配历史种子的精确来源名“中国新闻网”“钛媒体”）。
+- 清理命令（只删固定来源种子，保留搜索入库文档与用户数据）：
 
 ```powershell
 cd backend
-.\.venv\Scripts\python.exe -m app.rag.collectors --limit-per-source 100 --replace
+.\.venv\Scripts\python.exe -m app.rag.collectors --remove-seed
 ```
 
-采集器只抓取公开页面，遵守 robots 协议中的 Disallow 规则（如钛媒体的 `/sns/`、`/wp-content/`、`/search` 等），默认请求间隔 0.35 秒；每次采集都会保留原始快照以便回溯。
+采集器本身只抓取公开页面，遵守 robots 协议中的 Disallow 规则（如钛媒体的 `/sns/`、`/wp-content/`、`/search` 等），默认请求间隔 0.35 秒；历史命令 `python -m app.rag.collectors --limit-per-source 100 --replace` 仍可复现旧种子批次，但会清空当前知识库，论文复现请在独立数据库/Chroma 目录中进行。
 
-采集器和入库 CLI 退出时会调用 `close_chroma_client()`，后端 lifespan 也会在关闭时调用它，避免 Chroma HNSW 索引只写了一半。如果异常强制结束进程后出现 `Error loading hnsw index`，先备份并移走 `data/chroma` 下对应的 segment 目录，再重新启动后端（Chroma 会尝试从 WAL 重建）；必要时重新运行上面的采集命令。
+采集器和入库 CLI 退出时会调用 `close_chroma_client()`，后端 lifespan 也会在关闭时调用它，避免 Chroma HNSW 索引只写了一半。如果异常强制结束进程后出现 `Error loading hnsw index`，先备份并移走 `data/chroma` 下对应的 segment 目录，再重新启动后端（Chroma 会尝试从 WAL 重建）；必要时重新执行采集/入库命令。
 
 ## 通用搜索兜底与 MCP（2026-12-17；抓取与平台适配更新 2026-12-18）
 
@@ -136,10 +135,10 @@ cd backend
 1. 每轮先做查询分类。非商品问题对本地知识库做带阈值过滤和同来源去重的向量检索，最高相似度达到 `RAG_KB_STRONG_SCORE`（默认 0.66）才直接用知识库回答；低于阈值仍会重新搜索，不会因为上一轮有资料就沿用旧片段；
 2. 商品/电商问题不直接用旧知识库片段作答，强制重新检索；具体商品、价格、对比类问题由平台适配层选择京东、淘宝/天猫、拼多多，在平台域名内做 `site:` 限定检索，过滤店铺、评价、百科和广告页，只保留商品详情页 URL；平台没有结果时回退通用搜索；
 3. 商品发现/选购类问题（如“卖什么”“好卖”“哪个好用”）不做平台限定，直接走通用搜索；其他类别（商业资讯、公司研究、市场研究、客服、通用）也只使用百度/360 搜索引擎爬虫，不调用搜索 API 或元搜索服务；
-4. 对搜索结果抓取公开网页、提取正文与发布时间、保存原始快照、写入 `documents`/`chunks` 和 Chroma，再限定这批新文档做一次回查；平台商品页抓取失败但搜索摘要达到阈值时，按“搜索摘要”入库并在来源中标明；全程把 `kb_search`、`query_router`、`ecommerce_search`、`web_search`、`web_fetch`、`kb_refresh` 等调用摘要写入消息的 `tool_calls`；
+4. 对搜索结果抓取公开网页、提取正文与发布时间、保存原始快照、写入 `documents`/`chunks` 和 Chroma，再限定这批新文档做一次回查；平台商品页抓取失败但搜索摘要达到阈值时，按“搜索摘要”入库并在来源中标明；全程把 `kb_search`、`query_router`、`ecommerce_search`、`web_search`、`fixed_site_search`、`web_fetch`、`kb_refresh` 等调用摘要写入消息的 `tool_calls`；
 5. 平台检索只访问公开页面，不绕过登录、验证码或平台授权；拼多多在 360 公开索引中通常没有商品详情页结果，需要官方 API 或另行提供数据。
 
-搜索失败、360 返回“访问异常页面”或验证码页时会记录工具失败，并通过 Prompt 告知模型“检索暂时失败”；资料为空时不要回答“没有相关资料”，以免把搜索失败误报成没有数据。
+**固定站点降级（2026-12-20 修正）**：当百度、360（含平台检索及通用搜索回退）没有可用结果——搜索为空、全部引擎失败或抓取后没有可入库片段——且 `FIXED_SITE_FALLBACK_ENABLED=true` 时，非商品问题会到中国新闻网、钛媒体两个固定来源站点查找：复用既有站点适配器读取公开滚动新闻列表 / RSS / 首页与栏目页，用 jieba 抽取查询关键词（去掉疑问词、意图词与泛化词）按标题和正文匹配（默认每站最多入库 2 篇、每个关键词至少命中 60%），命中文章写入知识库后再限定这些新文档回查；`tool_calls` 记录 `fixed_site_search`（来源、关键词、候选数、命中数、状态）。只访问公开页面，不访问钛媒体 `/search` 等 robots 禁止路径，不绕过登录、验证码或频控；商品/价格问题不走固定站点降级（仍按“未取得可用结果”处理）。若两个固定站点也没有匹配结果，或搜索被禁用（`SEARCH_ENABLED=false`），记录工具状态并通过 Prompt 告知模型“检索暂时失败”，不要误报成“没有相关资料”。
 
 普通 HTTP 抓取只得到 JS 壳或正文不足时，若 `SEARCH_BROWSER_ENABLED=true`，后端用 Playwright 启动本机 Edge/Chrome（默认 `msedge`、移动端上下文、无头模式）访问最终公开 URL；浏览器结果复用 `parse_html` 抽取，仍失败才按上文摘要兜底。浏览器调用仍检查公开地址、robots.txt，并识别、拒绝登录页/验证码页/频控页；成功、空结果、异常分别记录 `renderer=browser`、`browser_empty`、`browser_error`。
 
@@ -156,6 +155,10 @@ SEARCH_FETCH_DELAY_SECONDS=0.35
 SEARCH_FETCH_RESPECT_ROBOTS=true
 SEARCH_SNIPPET_FALLBACK=true
 SEARCH_SNIPPET_MIN_CHARS=40
+FIXED_SITE_FALLBACK_ENABLED=true
+FIXED_SITE_RESULTS_PER_SOURCE=2
+FIXED_SITE_LIST_PAGES=2
+FIXED_SITE_TIMEOUT_SECONDS=12
 SEARCH_BROWSER_ENABLED=true
 SEARCH_BROWSER_CHANNEL=msedge
 SEARCH_BROWSER_TIMEOUT_SECONDS=30
@@ -277,7 +280,7 @@ DELIVERY_TIMEOUT_SECONDS=20
 pytest -q
 ```
 
-当前后端 115 项测试通过（2026-12-19），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递与中断恢复。其中工作流专项 12 项还覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 8 项使用离线搜索/模型/通知替身，不代表真实飞书或调度在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试。
+当前后端 131 项测试通过（2026-12-20），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递与中断恢复。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 8 项使用离线搜索/模型/通知替身，不代表真实飞书或调度在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
 
 ## 外部服务（计划配置）
 
@@ -286,7 +289,7 @@ pytest -q
 - Chroma：嵌入式，目录由 `CHROMA_PATH` 指定；
 - Ollama：本地 `http://127.0.0.1:11434/v1`，默认 `qwen3.5:9b`（开发/兜底可用 `qwen3.5:4b`），模型名以 `.env` 为准；
 - Embedding：`BAAI/bge-m3`，CPU 运行；当前默认从本机 Hugging Face 缓存离线加载；
-- 通用搜索：仅百度/360 搜索引擎爬虫（`SEARCH_PROVIDER=crawl`、`SEARCH_ENGINES=baidu,so360`，无需搜索 Key），百度优先、360 兜底；
+- 通用搜索：仅百度/360 搜索引擎爬虫（`SEARCH_PROVIDER=crawl`、`SEARCH_ENGINES=baidu,so360`，无需搜索 Key），百度优先、360 兜底；两者无可用结果时非商品问题降级到中国新闻网/钛媒体固定站点公开列表 / RSS 按关键词查找并入库；
 - MCP：与后端同进程，统一入口 `/mcp`，使用 `MCP_API_KEY`；审计日志写入 `MCP_AUDIT_LOG`；
 - 模型拉取：`ollama pull qwen3.5:9b`，显存不足时 `ollama pull qwen3.5:4b`；
 - MySQL/Redis 使用 Docker Compose 时，为容器设置内存限制；本地模型不放进 Docker。

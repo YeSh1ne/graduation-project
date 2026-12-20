@@ -1,17 +1,18 @@
-"""固定来源的种子知识库采集与入库。
+"""固定来源（中国新闻网、钛媒体）的历史种子采集器与站点适配器。
 
-本模块保留为历史种子采集器和站点适配器；当前主要数据入口已改为
-`app.search` 的通用搜索兜底（知识库未命中时按查询意图调用）。
+2026-12-20 起，知识库只保留通用搜索按需抓取并入库的资料，固定来源种子
+文档已从知识库移除；本模块仅作为历史采集记录、论文复现材料与站点解析
+适配器保留，采集结果不再作为知识库种子批量入库。
 
-种子批次接入两个公开来源：
+如需清理旧知识库中残留的固定来源种子文档，可在 backend 目录执行：
+    .\\.venv\\Scripts\\python.exe -m app.rag.collectors --remove-seed
+
+历史种子批次接入两个公开来源：
 - 中国新闻网财经：滚动新闻列表 -> 正文页
 - 钛媒体：RSS 全文 + 首页/资讯/栏目列表 -> 正文页
 
 只采集公开页面，控制请求频率，并保存 HTML 原始快照和 JSONL 清洗素材，
 便于论文中说明数据来源、时间与可复现性。
-
-运行（在 backend 目录下）：
-    .\\.venv\\Scripts\\python.exe -m app.rag.collectors --limit-per-source 100 --replace
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from app.rag.text import clean_text
 from app.rag.vector_store import close_chroma_client, delete_chunks
 
 DEFAULT_CATEGORY = "商业资讯"
+# 历史固定来源种子文档的 source 字段取值（仅用于识别和清理旧种子）。
+SEED_SOURCES: tuple[str, ...] = ("中国新闻网", "钛媒体")
 MIN_CONTENT_CHARS = 120
 BEIJING = timezone(timedelta(hours=8))
 
@@ -497,6 +500,40 @@ def clear_knowledge_base() -> None:
         db.commit()
 
 
+def remove_seed_documents() -> dict[str, int]:
+    """从知识库移除固定来源（中国新闻网、钛媒体）种子文档及其切片/向量。
+
+    只删除 ``Document.source`` 属于 ``SEED_SOURCES`` 的文档；通用搜索入库的
+    资料（来源为具体站点域名或带“（搜索摘要）”后缀）保持不变。返回删除计数。
+    """
+    init_db()
+    with SessionLocal() as db:
+        seed_ids = list(
+            db.scalars(select(Document.id).where(Document.source.in_(SEED_SOURCES)))
+        )
+        if not seed_ids:
+            return {"documents": 0, "chunks": 0, "vectors": 0}
+        vector_ids = list(
+            db.scalars(select(Chunk.vector_id).where(Chunk.document_id.in_(seed_ids)))
+        )
+        if vector_ids:
+            delete_chunks(vector_ids)
+        chunk_count = int(
+            db.execute(delete(Chunk).where(Chunk.document_id.in_(seed_ids))).rowcount
+            or 0
+        )
+        document_count = int(
+            db.execute(delete(Document).where(Document.id.in_(seed_ids))).rowcount
+            or 0
+        )
+        db.commit()
+        return {
+            "documents": document_count,
+            "chunks": chunk_count,
+            "vectors": len(vector_ids),
+        }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="采集真实资讯并写入 Chroma")
     parser.add_argument(
@@ -529,7 +566,23 @@ def main() -> None:
     parser.add_argument(
         "--no-ingest", action="store_true", help="只采集并保存 JSONL"
     )
+    parser.add_argument(
+        "--remove-seed",
+        action="store_true",
+        help="只从知识库删除中国新闻网/钛媒体种子文档（保留搜索入库文档），不联网采集",
+    )
     args = parser.parse_args()
+
+    if args.remove_seed:
+        try:
+            removed = remove_seed_documents()
+            print(
+                "已移除种子文档：documents={documents}, chunks={chunks}, "
+                "vectors={vectors}".format(**removed)
+            )
+        finally:
+            close_chroma_client()
+        return
 
     if args.limit_per_source <= 0:
         parser.error("--limit-per-source 必须大于 0")

@@ -307,16 +307,16 @@
 
   <div class="split" style="margin-top:14px">
     <section class="layer offline">
-        <div class="layer-head"><span class="num">6</span><h2>数据流水线（种子 + 按需搜索）</h2><span class="badge">按问题类型与置信度触发</span></div>
+        <div class="layer-head"><span class="num">6</span><h2>数据流水线（按需搜索入库）</h2><span class="badge">按问题类型与置信度触发</span></div>
       <div class="pipe">
-        <span class="step">通用搜索 / 平台适配 / 种子采集</span><span class="sep">→</span>
+        <span class="step">通用搜索 / 平台适配</span><span class="sep">→</span>
         <span class="step">原始快照</span><span class="sep">→</span>
         <span class="step">清洗去重</span><span class="sep">→</span>
         <span class="step">切片</span><span class="sep">→</span>
         <span class="step">向量化</span><span class="sep">→</span>
         <span class="step">增量索引</span>
       </div>
-      <p class="hint">只使用百度、360 搜索引擎爬虫抓取公开结果页（百度优先、360 兜底），不调用搜索 API 或元搜索服务；商品/电商查询先按平台选择器路由到京东、淘宝/天猫、拼多多并做 site 限定检索；商品页普通抓取失败时可用本机 Edge/Chrome 无头浏览器渲染，仍失败才用搜索摘要兜底；公开页面抓取后保留来源、时间、原始快照和版本。</p>
+      <p class="hint">知识库只保留通用搜索与检索降级按需入库资料（固定来源种子批次已于 2026-12-20 移除，仅留原始快照作历史存档）；先使用百度、360 搜索引擎爬虫抓取公开结果页（百度优先、360 兜底），不调用搜索 API 或元搜索服务；百度、360 与平台检索都没有可用结果时，非商品问题降级到中国新闻网、钛媒体固定站点的公开列表 / RSS / 栏目页按关键词查找文章并入库回查；商品/电商查询先按平台选择器路由到京东、淘宝/天猫、拼多多并做 site 限定检索；商品页普通抓取失败时可用本机 Edge/Chrome 无头浏览器渲染，仍失败才用搜索摘要兜底；公开页面抓取后保留来源、时间、原始快照和版本。</p>
     </section>
     <section class="layer cross">
       <div class="layer-head"><span class="num">7</span><h2>横切能力</h2><span class="badge">贯穿所有层</span></div>

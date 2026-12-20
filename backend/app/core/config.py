@@ -80,6 +80,13 @@ class Settings(BaseSettings):
     search_browser_max_pages: int = 2
     search_browser_mobile: bool = True
 
+    # 通用搜索（百度/360）以及平台检索都没有可用结果时，到固定来源站点
+    # （中国新闻网、钛媒体）公开列表 / RSS 中按关键词查找并入库。
+    fixed_site_fallback_enabled: bool = True
+    fixed_site_results_per_source: int = 2
+    fixed_site_list_pages: int = 2
+    fixed_site_timeout_seconds: float = 12.0
+
     # 电商平台适配层：商品类查询先选择平台，再按平台域名限定公开搜索。
     ecommerce_enabled: bool = True
     ecommerce_platforms: str = "jd,taobao,pdd"

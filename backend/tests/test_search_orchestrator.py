@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from app.core.config import settings
 from app.rag import orchestrator
+from app.rag.fixed_sites import FixedSiteOutcome
+from app.rag.ingest import RawDocument
 from app.rag.orchestrator import (
     SearchOutcome,
     retrieve_with_fallback,
     search_and_ingest,
 )
 from app.rag.retriever import RetrievedChunk
-from app.search.base import SearchNotConfigured, SearchResult
+from app.search.base import SearchError, SearchNotConfigured, SearchResult
 from app.search.crawler import FetchedPage
 from app.search.platforms import EcommerceSearchOutcome
 
@@ -495,3 +497,257 @@ def test_search_and_ingest_respects_disabled_flag(monkeypatch) -> None:
     assert outcome.mode == "none"
     assert "SEARCH_ENABLED=false" in outcome.errors
     assert outcome.tool_calls[0]["status"] == "disabled"
+
+
+def _fixed_document() -> RawDocument:
+    return RawDocument(
+        title="人工智能企业完成新一轮融资",
+        content="人工智能企业宣布完成新一轮融资，资金用于大模型研发。" * 8,
+        source="中国新闻网（站内检索）",
+        source_url="https://www.chinanews.com.cn/cj/2026/12-20/200001.shtml",
+    )
+
+
+def _fixed_outcome(document: RawDocument | None = None) -> FixedSiteOutcome:
+    documents = [document or _fixed_document()]
+    return FixedSiteOutcome(
+        documents=documents,
+        tool_calls=[
+            {
+                "tool": "fixed_site_search",
+                "source": "中国新闻网",
+                "status": "ok",
+                "documents": 1,
+            },
+            {
+                "tool": "fixed_site_search",
+                "source": "钛媒体",
+                "status": "empty",
+                "documents": 0,
+            },
+        ],
+    )
+
+
+def _patch_fixed_ingest(monkeypatch) -> dict:
+    captured: dict = {"retrieve": []}
+
+    def fake_ingest(raw, *, default_category=None):
+        captured["raw"] = raw
+        captured["category"] = default_category
+        return 2
+
+    def fake_retrieve(question, top_k=None, *, min_score=None, document_ids=None):
+        captured["retrieve"].append(
+            {
+                "question": question,
+                "top_k": top_k,
+                "min_score": min_score,
+                "document_ids": list(document_ids or []),
+            }
+        )
+        return [_chunk(document_id=88)]
+
+    monkeypatch.setattr(orchestrator, "_document_id_by_url", lambda url: None)
+    monkeypatch.setattr(orchestrator, "ingest_document", fake_ingest)
+    monkeypatch.setattr(orchestrator, "_document_id_by_hash", lambda content_hash: 88)
+    monkeypatch.setattr(orchestrator, "retrieve", fake_retrieve)
+    return captured
+
+
+def test_search_and_ingest_falls_back_to_fixed_sites_when_search_empty(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "search_enabled", True)
+    monkeypatch.setattr(settings, "search_fetch_enabled", True)
+    monkeypatch.setattr(settings, "fixed_site_fallback_enabled", True)
+    fixed_queries: list[str] = []
+    monkeypatch.setattr(orchestrator, "search_web", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        orchestrator,
+        "search_fixed_sites",
+        lambda query: (fixed_queries.append(query) or _fixed_outcome()),
+    )
+    captured = _patch_fixed_ingest(monkeypatch)
+
+    outcome = search_and_ingest("最近人工智能融资新闻", max_pages=1)
+
+    assert outcome.mode == "web"
+    assert fixed_queries == ["最近人工智能融资新闻"]
+    assert outcome.chunks[0].document_id == 88
+    assert outcome.ingested_documents == 1
+    assert outcome.search_results == 0
+    assert captured["raw"].source == "中国新闻网（站内检索）"
+    assert captured["category"] == "商业资讯"
+    assert captured["retrieve"] == [
+        {
+            "question": "最近人工智能融资新闻",
+            "top_k": None,
+            "min_score": 0.0,
+            "document_ids": [88],
+        }
+    ]
+    tools = [call["tool"] for call in outcome.tool_calls]
+    assert tools == [
+        "query_router",
+        "web_search",
+        "fixed_site_search",
+        "fixed_site_search",
+        "web_fetch",
+        "kb_refresh",
+    ]
+
+
+def test_search_and_ingest_falls_back_to_fixed_sites_when_all_engines_fail(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "search_enabled", True)
+    monkeypatch.setattr(settings, "search_fetch_enabled", True)
+    monkeypatch.setattr(settings, "fixed_site_fallback_enabled", True)
+
+    def failing_search(*args, **kwargs):
+        raise SearchError("baidu：触发安全验证；so360：访问异常")
+
+    monkeypatch.setattr(orchestrator, "search_web", failing_search)
+    monkeypatch.setattr(
+        orchestrator, "search_fixed_sites", lambda query: _fixed_outcome()
+    )
+    _patch_fixed_ingest(monkeypatch)
+
+    outcome = search_and_ingest("最近人工智能融资新闻", max_pages=1)
+
+    assert outcome.mode == "web"
+    assert outcome.chunks[0].document_id == 88
+    web_search_call = next(
+        call
+        for call in outcome.tool_calls
+        if call["tool"] == "web_search"
+    )
+    assert web_search_call["status"] == "error"
+    assert "触发安全验证" in web_search_call["error"]
+    assert any("触发安全验证" in error for error in outcome.errors)
+    assert any(call["tool"] == "fixed_site_search" for call in outcome.tool_calls)
+
+
+def test_search_and_ingest_falls_back_to_fixed_sites_when_results_unusable(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "search_enabled", True)
+    monkeypatch.setattr(settings, "search_fetch_enabled", True)
+    monkeypatch.setattr(settings, "search_snippet_fallback", False)
+    monkeypatch.setattr(settings, "search_fetch_delay_seconds", 0.0)
+    monkeypatch.setattr(settings, "fixed_site_fallback_enabled", True)
+    result = SearchResult(
+        title="无法抓取的网页",
+        url="https://example.com/unreachable",
+        engine="baidu",
+        rank=1,
+    )
+    monkeypatch.setattr(orchestrator, "search_web", lambda *args, **kwargs: [result])
+    def failing_fetch(url):
+        raise RuntimeError("抓取失败")
+
+    monkeypatch.setattr(orchestrator, "fetch_page", failing_fetch)
+    monkeypatch.setattr(
+        orchestrator, "search_fixed_sites", lambda query: _fixed_outcome()
+    )
+    _patch_fixed_ingest(monkeypatch)
+
+    outcome = search_and_ingest("最近人工智能融资新闻", max_pages=1)
+
+    assert outcome.mode == "web"
+    assert outcome.chunks[0].document_id == 88
+    statuses = [
+        call.get("status")
+        for call in outcome.tool_calls
+        if call["tool"] == "web_fetch"
+    ]
+    assert statuses == ["error", "ingested"]
+    assert any(
+        call.get("url") == result.url and call.get("status") == "error"
+        for call in outcome.tool_calls
+        if call["tool"] == "web_fetch"
+    )
+    assert any("抓取失败" in error for error in outcome.errors)
+    assert any(
+        call.get("site_fallback") is True and call.get("status") == "ingested"
+        for call in outcome.tool_calls
+        if call["tool"] == "web_fetch"
+    )
+
+
+def test_search_and_ingest_skips_fixed_sites_when_fallback_disabled(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "search_enabled", True)
+    monkeypatch.setattr(settings, "search_fetch_enabled", True)
+    monkeypatch.setattr(settings, "fixed_site_fallback_enabled", False)
+    monkeypatch.setattr(orchestrator, "search_web", lambda *args, **kwargs: [])
+
+    def should_not_search_fixed(query):
+        raise AssertionError("关闭固定站点降级时不应访问中国新闻网/钛媒体")
+
+    monkeypatch.setattr(orchestrator, "search_fixed_sites", should_not_search_fixed)
+
+    outcome = search_and_ingest("最近人工智能融资新闻", max_pages=1)
+
+    assert outcome.mode == "none"
+    assert outcome.tool_calls[-1] == {
+        "tool": "fixed_site_search",
+        "status": "disabled",
+    }
+
+
+def test_search_and_ingest_product_query_does_not_use_fixed_sites(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "search_enabled", True)
+    monkeypatch.setattr(settings, "search_fetch_enabled", True)
+    monkeypatch.setattr(settings, "ecommerce_enabled", True)
+    monkeypatch.setattr(settings, "ecommerce_platforms", "jd,taobao,pdd")
+    monkeypatch.setattr(settings, "fixed_site_fallback_enabled", True)
+    monkeypatch.setattr(
+        orchestrator,
+        "search_ecommerce_platforms",
+        lambda *args, **kwargs: EcommerceSearchOutcome(
+            results=[],
+            platforms=("jd",),
+            tool_calls=[{"tool": "ecommerce_search", "status": "empty"}],
+        ),
+    )
+    monkeypatch.setattr(orchestrator, "search_web", lambda *args, **kwargs: [])
+
+    def should_not_search_fixed(query):
+        raise AssertionError("商品/价格问题不应到新闻网固定站点找价格")
+
+    monkeypatch.setattr(orchestrator, "search_fixed_sites", should_not_search_fixed)
+
+    outcome = search_and_ingest("京东 iPhone 17 价格", max_pages=1)
+
+    assert outcome.mode == "none"
+    assert outcome.chunks == []
+    assert outcome.tool_calls[-1] == {
+        "tool": "fixed_site_search",
+        "status": "skipped",
+        "reason": "product_price_requires_fresh_search",
+    }
+
+
+def test_retrieve_with_fallback_does_not_reuse_low_confidence_kb(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(settings, "rag_kb_strong_score", 0.66)
+    monkeypatch.setattr(
+        orchestrator, "retrieve", lambda *args, **kwargs: [_chunk(score=0.58)]
+    )
+    fake = SearchOutcome(
+        mode="none",
+        tool_calls=[{"tool": "web_search", "status": "ok", "results": 0}],
+    )
+    monkeypatch.setattr(orchestrator, "search_and_ingest", lambda *args, **kwargs: fake)
+
+    outcome = retrieve_with_fallback("测试问题", top_k=5)
+
+    assert outcome.mode == "none"
+    assert outcome.chunks == []
+    assert all(call["tool"] != "kb_fallback" for call in outcome.tool_calls)
