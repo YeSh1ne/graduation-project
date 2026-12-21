@@ -14,10 +14,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import AppError
 from app.db import SessionLocal
-from app.db.models import Subscription
+from app.db.models import Delivery, Subscription, SubscriptionRun
 from app.services.secret_box import decrypt_config
 from app.services.subscriptions import (
     compute_next_run,
+    delete_subscription,
     normalize_subscription_fields,
     subscription_dict,
     subscription_lookback_days,
@@ -394,6 +395,58 @@ def _handle_set_enabled(
         )
 
 
+def _handle_delete(args: dict[str, Any], context: SkillContext) -> dict[str, Any]:
+    user_id = context.user_id or 0
+    with SessionLocal() as db:
+        row = _owned(db, args.get("subscription_id"), user_id)
+        if row is None:
+            return _result("NOT_FOUND", "订阅不存在")
+        active_run = db.scalar(
+            select(SubscriptionRun.id)
+            .where(
+                SubscriptionRun.subscription_id == row.id,
+                SubscriptionRun.status == "RUNNING",
+            )
+            .limit(1)
+        )
+        if active_run is not None:
+            return _result("INVALID", "订阅正在执行中，请稍后再删除")
+        sending = db.scalar(
+            select(Delivery.id)
+            .where(
+                Delivery.subscription_id == row.id,
+                Delivery.status == "SENDING",
+            )
+            .limit(1)
+        )
+        if sending is not None:
+            return _result("INVALID", "订阅正在投递中，请稍后再删除")
+        preview = {
+            "action": "delete",
+            "subscription_id": row.id,
+            "name": row.name,
+            "query": subscription_dict(row)["query"],
+            "schedule_type": row.schedule_type,
+            "schedule_expr": row.schedule_expr,
+            "warning": "将同时删除该订阅的全部运行与投递记录，且不可恢复",
+        }
+        if args.get("confirm") is not True:
+            return _result(
+                "NEED_CONFIRMATION",
+                "删除订阅前请确认预览内容，确认后传 confirm=true",
+                subscription=subscription_dict(row),
+                preview=preview,
+            )
+        subscription_id, name = row.id, row.name
+    try:
+        delete_subscription(subscription_id, user_id=user_id)
+    except AppError as exc:
+        if exc.status_code == 404:
+            return _result("NOT_FOUND", exc.message)
+        return _result("INVALID", exc.message)
+    return _result("OK", f"订阅“{name}”已删除", preview=preview)
+
+
 def run(arguments: dict[str, Any], context: SkillContext) -> dict[str, Any]:
     if context.user_id is None:
         return _result("INVALID", "需要登录用户身份")
@@ -411,6 +464,8 @@ def run(arguments: dict[str, Any], context: SkillContext) -> dict[str, Any]:
             return _handle_set_enabled(arguments, context)
         if action == "disable":
             return _handle_set_enabled(arguments, context, enabled_override=False)
+        if action == "delete":
+            return _handle_delete(arguments, context)
     except AppError as exc:
         if exc.status_code == 404:
             return _result("NOT_FOUND", exc.message)

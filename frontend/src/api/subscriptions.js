@@ -14,6 +14,9 @@ export const subscriptionsApi = {
     return request(`/subscriptions/${subscriptionId}`, { method: 'PATCH', body: payload })
   },
   disable(subscriptionId) {
+    return request(`/subscriptions/${subscriptionId}/disable`, { method: 'POST' })
+  },
+  remove(subscriptionId) {
     return request(`/subscriptions/${subscriptionId}`, { method: 'DELETE' })
   },
   run(subscriptionId) {

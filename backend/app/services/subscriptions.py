@@ -8,7 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -171,6 +171,42 @@ def owned_subscription(db: Session, subscription_id: int, user_id: int) -> Subsc
     if row is None or row.user_id != user_id:
         raise AppError(404, 40408, "订阅不存在")
     return row
+
+
+def delete_subscription(subscription_id: int, *, user_id: int) -> dict[str, Any]:
+    """彻底删除订阅及其运行、投递记录；执行/发送中的任务需等待结束后再删。"""
+    with SessionLocal() as db:
+        row = db.get(Subscription, subscription_id)
+        if row is None or row.user_id != user_id:
+            raise AppError(404, 40408, "订阅不存在")
+        active_run = db.scalar(
+            select(SubscriptionRun.id)
+            .where(
+                SubscriptionRun.subscription_id == subscription_id,
+                SubscriptionRun.status == "RUNNING",
+            )
+            .limit(1)
+        )
+        if active_run is not None:
+            raise AppError(409, 40902, "订阅正在执行中，请稍后再删除")
+        sending = db.scalar(
+            select(Delivery.id)
+            .where(
+                Delivery.subscription_id == subscription_id,
+                Delivery.status == "SENDING",
+            )
+            .limit(1)
+        )
+        if sending is not None:
+            raise AppError(409, 40903, "订阅正在投递中，请稍后再删除")
+        name = row.name
+        db.execute(delete(Delivery).where(Delivery.subscription_id == subscription_id))
+        db.execute(
+            delete(SubscriptionRun).where(SubscriptionRun.subscription_id == subscription_id)
+        )
+        db.delete(row)
+        db.commit()
+        return {"subscription_id": subscription_id, "name": name, "deleted": True}
 
 
 def subscription_dict(row: Subscription) -> dict[str, Any]:

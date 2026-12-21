@@ -196,6 +196,14 @@
                     >
                       {{ item.enabled ? '停用' : '启用' }}
                     </button>
+                    <button
+                      type="button"
+                      class="card-button card-danger"
+                      :disabled="isItemBusy(item)"
+                      @click="deleteSubscription(item)"
+                    >
+                      {{ deletingId === item.subscription_id ? '删除中…' : '删除' }}
+                    </button>
                   </footer>
                 </article>
               </div>
@@ -597,6 +605,7 @@ const activeTab = ref('runs')
 
 const runningId = ref(null)
 const togglingId = ref(null)
+const deletingId = ref(null)
 const retryingId = ref(null)
 
 const notice = reactive({ tone: '', text: '' })
@@ -740,7 +749,7 @@ async function selectSubscription(id) {
 }
 
 function isItemBusy(id) {
-  return runningId.value === id || togglingId.value === id
+  return runningId.value === id || togglingId.value === id || deletingId.value === id
 }
 
 function parseInterval(expr) {
@@ -892,6 +901,30 @@ async function toggleEnabled(item) {
     }
   } finally {
     togglingId.value = null
+  }
+}
+
+async function deleteSubscription(item) {
+  if (deletingId.value) return
+  const confirmed = window.confirm(
+    `彻底删除订阅“${item.name}”？\n\n该订阅的全部运行记录和投递记录也会一起删除，且不可恢复。\n如果只想暂停，请改用“停用”。`,
+  )
+  if (!confirmed) return
+
+  clearNotice()
+  errorMessage.value = ''
+  deletingId.value = item.subscription_id
+  try {
+    await subscriptionsApi.remove(item.subscription_id)
+    showNotice(`订阅“${item.name}”已删除。`, 'info')
+    if (selectedId.value === item.subscription_id) selectedId.value = null
+    await loadSubscriptions()
+  } catch (error) {
+    if (!handleAuthError(error)) {
+      errorMessage.value = error?.message || '删除订阅失败，请稍后重试。'
+    }
+  } finally {
+    deletingId.value = null
   }
 }
 
@@ -1690,6 +1723,16 @@ onBeforeUnmount(() => {
 .card-button:hover:not(:disabled) {
   border-color: #c9d7fb;
   background: #f7f9ff;
+}
+
+.card-danger {
+  border-color: #f0c7c7;
+  color: #b12626;
+}
+
+.card-danger:hover:not(:disabled) {
+  border-color: #e3a9a9;
+  background: #fff3f3;
 }
 
 .card-button:disabled,

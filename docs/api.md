@@ -1,7 +1,7 @@
 # 接口约定（REST / SSE / MCP）
 
-> 版本：v1.11　日期：2026-12-20  
-> 当前调整：P2 实现 Agent 多步工具循环（`POST /api/v1/agent/run`、`GET /api/v1/agent-runs*`、`agent_runs`、写操作确认门与前端智能体模式）；保留 P1 的 `subscription_manage 1.0.0`、`notification_push 1.0.0`、角色权限、MCP 过滤与 `cs_faq` 删除  
+> 版本：v1.12　日期：2026-12-21  
+> 当前调整：订阅管理新增**彻底删除**能力（`DELETE /api/v1/subscriptions/{id}` 删除订阅及运行/投递记录；`POST /api/v1/subscriptions/{id}/disable` 仅停用），`subscription_manage` 升至 `1.2.0`（新增 `delete` 动作，确认门保护），前端订阅页新增“删除”按钮；保留 P2 Agent 多步工具循环、`agent_runs`、写操作确认门与前端智能体模式，以及 2026-12-21 的智能体实测修复（可选 `null` 清理、写失败防假成功、SKILL.md 裸 action 示例兼容）  
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
@@ -413,7 +413,7 @@ Content-Type: application/json
 
 ### 2.7 商业订阅与第三方投递（后端 MVP 与前端订阅页已实现；真实脱敏证据待归档）
 
-> 状态（2026-12-20）：订阅摘要推送后端 MVP 已实现，接口、模型和服务位于 `backend/app/api/subscriptions.py`、`backend/app/services/subscriptions.py`、`backend/app/scheduler.py`。当前仅支持 `topic_type=NEWS` 与 `delivery_channel=feishu`，调度器只允许单后端实例运行。用户已口头确认真实飞书/调度验收；`SCHEDULED` 运行、重启恢复与失败只重投的脱敏证据仍需按 `docs/handoff.md` 第 16.2.2 节归档。前端订阅页已实现于 `frontend/src/views/SubscriptionsView.vue`，覆盖创建、编辑、启停、立即执行、运行/投递记录与失败重投；`subscription_manage 1.0.0` / `notification_push 1.0.0` Skill 已实现（见 2.5 节），并已通过 P2 Agent 智能体模式接入对话（见 2.8 节）。
+> 状态（2026-12-20）：订阅摘要推送后端 MVP 已实现，接口、模型和服务位于 `backend/app/api/subscriptions.py`、`backend/app/services/subscriptions.py`、`backend/app/scheduler.py`。当前仅支持 `topic_type=NEWS` 与 `delivery_channel=feishu`，调度器只允许单后端实例运行。用户已口头确认真实飞书/调度验收；`SCHEDULED` 运行、重启恢复与失败只重投的脱敏证据仍需按 `docs/handoff.md` 第 16.2.2 节归档。前端订阅页已实现于 `frontend/src/views/SubscriptionsView.vue`，覆盖创建、编辑、启停、删除、立即执行、运行/投递记录与失败重投；`subscription_manage 1.2.0` / `notification_push 1.1.0` Skill 已实现（见 2.5 节），并已通过 P2 Agent 智能体模式接入对话（见 2.8 节）。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -421,7 +421,8 @@ Content-Type: application/json
 | `POST` | `/subscriptions` | USER | 创建订阅与投递目标，返回 201 与订阅对象 |
 | `GET` | `/subscriptions/{subscription_id}` | USER（自己的） | 订阅详情，Webhook/密钥只返回掩码 |
 | `PATCH` | `/subscriptions/{subscription_id}` | USER（自己的） | 修改名称、主题、周期、时区、投递目标或启停；修改投递必须同时提交 `delivery` |
-| `DELETE` | `/subscriptions/{subscription_id}` | USER（自己的） | 停用订阅并清空 `next_run_at`，不删除历史运行记录 |
+| `POST` | `/subscriptions/{subscription_id}/disable` | USER（自己的） | 仅停用订阅并清空 `next_run_at`，保留历史运行与投递记录 |
+| `DELETE` | `/subscriptions/{subscription_id}` | USER（自己的） | 彻底删除订阅及其全部运行、投递记录，不可恢复；返回 `{subscription_id, name, deleted: true}`；正在执行或投递时返回 409 |
 | `POST` | `/subscriptions/{subscription_id}/run` | USER（自己的） | 立即同步执行一次，用于验收，不改变正常周期 |
 | `GET` | `/subscription-runs?subscription_id=&limit=` | USER（自己的） | 调度/手动运行历史；`limit` 默认 50、最大 200 |
 | `GET` | `/subscription-runs/{run_id}` | USER（自己的） | 分析状态、关联 `workflow_run`、报告与错误 |

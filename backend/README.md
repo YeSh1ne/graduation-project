@@ -213,7 +213,7 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 
 - `news_search`：复用百度/360 爬虫，默认只返回搜索结果，`ingest=true` 时执行搜索、抓取、入库与回查；
 - `subscription_search`：订阅增量“证据采集器”；复用 `search_and_ingest` 执行检索/抓取入库/回查，按 `exclude_document_ids` 排除已成功推送文档，按 `lookback_days`（默认 7 天）过滤可确认发布时间且未过期的资料，单次最多返回 3 条增量结果；它不负责调度、摘要生成或发送，不降级到本地旧知识库或固定站点；返回 `count=0` 时订阅工作流以 `NO_CHANGE` 结束；
-- `subscription_manage 1.1.0`：`data_scope=self`、权限 `subscription:manage`，支持 `list/get/create/update/set_enabled/disable`；入参不接收 Webhook/密钥，`create` 只能复制当前用户既有订阅的加密投递配置（无可用目标返回 `NEED_DELIVERY_TARGET`），`request_key` 幂等，写动作默认 `confirm=false` 只返回预览，`confirm=true` 才落库；不允许修改投递目标；
+- `subscription_manage 1.2.0`：`data_scope=self`、权限 `subscription:manage`，支持 `list/get/create/update/set_enabled/disable/delete`；入参不接收 Webhook/密钥，`create` 只能复制当前用户既有订阅的加密投递配置（无可用目标返回 `NEED_DELIVERY_TARGET`），`request_key` 幂等，写动作默认 `confirm=false` 只返回预览，`confirm=true` 才落库；`delete` 在确认后彻底删除订阅及其运行/投递记录，执行或投递中拒绝删除；不允许修改投递目标；
 - `notification_push 1.1.0`：`data_scope=self`、权限 `notification:push`，支持 `send_test/retry_delivery/get_delivery`；`send_test` 只发固定模板并带 60 秒冷却与 `request_key` 幂等，`retry_delivery` 仅对 `FAILED` 且所属运行 `DELIVERY_FAILED` 的投递生效，复用 `claim_delivery` CAS 防止并发重复发送；入参不接收 Webhook/文本/接收人。
 
 历史实验骨架 `cs_faq` 的适配器、manifest、测试与开发库记录已于 2026-12-20 删除。权限按角色授予：`USER` 拥有 `news:search`、`subscription:manage`、`notification:push`；`SERVICE`（MCP 调用）仅有 `news:search`；`ADMIN` 放行全部权限。`data_scope=self` 的 Skill 无法在无用户身份时调用（40302）。
@@ -293,7 +293,7 @@ DELIVERY_TIMEOUT_SECONDS=20
 pytest -q
 ```
 
-当前后端 160 项测试通过（2026-12-20），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、Skill 包 `SKILL.md` 布局与 frontmatter/manifest 一致性校验、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递、并发手动执行/并发投递重试/`claim_delivery` 语义、`active_key` 唯一约束与中断恢复；P1 专项 12 项覆盖订阅/推送 Skill 的本人隔离、掩码、`NEED_DELIVERY_TARGET`、`request_key` 幂等、`confirm` 门、60 秒冷却、失败重试与并发只发一次、MCP 过滤与 REST 调用；P2 专项 12 项覆盖规则路由、NEWS 委托不重复落库、多步预览/确认/取消、模型自填 confirm 被改写、重复调用去重、坏 JSON 重试与降级、6 轮上限、工具超时反馈、运行记录用户隔离、越权/归档会话拒绝与 ADMIN 读取。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 12 项、P1 与 P2 专项均使用离线搜索/模型/通知替身，不代表真实飞书、调度或 Ollama 智能体在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
+当前后端 166 项测试通过（2026-12-21），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、Skill 包 `SKILL.md` 布局与 frontmatter/manifest 一致性校验、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递、并发手动执行/并发投递重试/`claim_delivery` 语义、`active_key` 唯一约束与中断恢复；P1 专项 13 项覆盖订阅/推送 Skill 的本人隔离、掩码、`NEED_DELIVERY_TARGET`、`request_key` 幂等、`confirm` 门、删除确认与级联清理、60 秒冷却、失败重试与并发只发一次、MCP 过滤与 REST 调用；P2 专项 17 项覆盖规则路由、NEWS 委托不重复落库、多步预览/确认/取消、可选参数 `null` 清理、模型自填 confirm 被改写、重复调用去重、坏 JSON 重试与降级、6 轮上限、工具超时反馈、写操作失败禁止声称成功、无工具调用时禁止直接声称已创建、SKILL.md 裸 `action` 示例反推工具、删除动作确认门、运行记录用户隔离、越权/归档会话拒绝与 ADMIN 读取。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 12 项、P1 与 P2 专项均使用离线搜索/模型/通知替身，不代表真实飞书、调度或 Ollama 智能体在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
 
 ## 外部服务（计划配置）
 

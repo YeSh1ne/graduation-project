@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.core.errors import AppError
 from app.db import SessionLocal, init_db
@@ -371,6 +372,50 @@ def test_write_actions_require_confirmation_without_db_changes() -> None:
         rows = db.query(Subscription).filter(Subscription.user_id == user.id).all()
         assert len(rows) == count_before
         assert db.get(Subscription, source_id).enabled is False
+
+
+def test_delete_requires_confirmation_and_removes_records(monkeypatch) -> None:
+    owner = _user()
+    other = _user()
+    subscription_id, delivery_id, _ = _failing_delivery(monkeypatch, owner)
+    with SessionLocal() as db:
+        run_id = db.scalar(
+            select(SubscriptionRun.id).where(
+                SubscriptionRun.subscription_id == subscription_id
+            )
+        )
+
+    denied = invoke_skill(
+        "subscription_manage",
+        {"action": "delete", "subscription_id": subscription_id, "confirm": False},
+        _context(other),
+    )["result"]
+    assert denied["status"] == "NOT_FOUND"
+
+    preview = invoke_skill(
+        "subscription_manage",
+        {"action": "delete", "subscription_id": subscription_id, "confirm": False},
+        _context(owner),
+    )["result"]
+    assert preview["status"] == "NEED_CONFIRMATION"
+    assert preview["preview"]["action"] == "delete"
+    assert preview["preview"]["subscription_id"] == subscription_id
+    with SessionLocal() as db:
+        assert db.get(Subscription, subscription_id) is not None
+
+    deleted = invoke_skill(
+        "subscription_manage",
+        {"action": "delete", "subscription_id": subscription_id, "confirm": True},
+        _context(owner),
+    )["result"]
+    assert deleted["status"] == "OK", deleted["message"]
+    assert deleted["subscription"] is None
+    with SessionLocal() as db:
+        assert db.get(Subscription, subscription_id) is None
+        assert db.get(SubscriptionRun, run_id) is None
+        assert db.get(Delivery, delivery_id) is None
+    listed = invoke_skill("subscription_manage", {"action": "list"}, _context(owner))["result"]
+    assert listed["subscriptions"] == []
 
 
 def test_send_test_success_idempotent_and_rate_limited(monkeypatch) -> None:

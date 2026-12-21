@@ -1,8 +1,8 @@
 # 项目交接文档
 
 > 项目：商业资讯与客户服务的 Agent 系统  
-> 更新日期：2026-12-20  
-> 本次主题：**P2 Agent 多步工具循环（规则意图路由、`/api/v1/agent/run`、`agent_runs` 持久化、写操作确认门、前端“智能体模式”与 12 项离线测试）；Skill 包向主流 Agent Skills 规范靠拢（`packages/<skill_id>/SKILL.md + manifest.json + scripts/adapter.py`，第 21、22 节）**；保留同日已完成的 P1 Skill 封装（`subscription_manage 1.0.0`、`notification_push 1.0.0`、按角色授权、MCP 过滤 `data_scope=self`、`subscriptions.request_key` 幂等迁移）与 `cs_faq` 删除，以及 P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
+> 更新日期：2026-12-21  
+> 本次主题：**订阅彻底删除功能（`DELETE /api/v1/subscriptions/{id}` 级联删除订阅+运行+投递记录、新增 `/disable` 停用接口、`subscription_manage 1.2.0` 的 `delete` 动作与确认门、前端删除按钮与二次确认，第 25 节）**；保留同日的智能体模式实测修复（可选 `null` 清理、写失败防假成功、SKILL.md 裸 action 示例兼容，第 23、24 节）、P2 Agent 多步工具循环与 Skill 包规范对齐（`packages/<skill_id>/SKILL.md + manifest.json + scripts/adapter.py`，第 20～22 节）、P1 Skill 封装与 `cs_faq` 删除，以及 P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
@@ -25,7 +25,14 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-20 Skill 包规范对齐记录（第 21 节）：将 `backend/app/skills/manifests/*.json` 迁移为 `backend/app/skills/packages/<skill_id>/{SKILL.md,manifest.json}`；新增 `app/skills/package.py` 解析 YAML frontmatter（必填 `name`、`description`，可选 `metadata`/`compatibility`/`license`）并校验目录名、`name`、`skill_id` 与两处 `description` 一致；`registry.py` 启动时按包加载，`list_skills()`/`get_skill()` 返回附加 `instructions`（`SKILL.md` 正文），`runtime.py` 将 `instructions` 注入系统 Prompt 的工具说明；数据库 `skill_versions` 内容与版本号未变。新增/更新 2 项 Skill 包测试并在 Agent 专项中断言 Prompt 含 `SKILL.md` 正文，后端全量 **`160 passed in 32.28s`**，`compileall` 通过；前端无改动。仍沿用既有验收边界：未做真实 Ollama 多步对话与浏览器端到端验收，未提交 Git。
 
+2026-12-21 智能体实测修复记录（第 23、24 节）：用户用真实提问“帮我建立一个关于小米公司的消息订阅”验收智能体模式时，界面三次显示 `subscription_manage 参数无效`，模型却回复“已为您创建订阅”。核查开发库 `agent_runs` id=1 与 `subscriptions` 后确认：调用参数把可选字段 `copy_delivery_from_subscription_id` 传成 `null`，JSON Schema 因类型为 integer 校验失败；随后 `final_answer` 未校验工具结果，模型在写操作失败后编造成功，数据库实际没有“小米公司动态追踪”订阅。已在 `backend/app/agent/runtime.py` 修复：① 调用前清理非必填可选字段的 `null`，必填字段的 `null` 仍交给 Schema 报错；② 新增 `_final_answer_failure_reason`，最后一步失败或写操作未确认成功时，把运行置为 `FAILED` 并如实回答“本次操作未完成”，不写会话消息；③ 系统 Prompt 明确要求写操作未成功不得声称完成、可选参数不确定时省略而不是传 `null`；④ Skill 参数校验失败时把字段路径与错误信息写入步骤摘要。另修复 `app/skills/package.py::iter_skill_packages` 误把 `packages/__pycache__` 当 Skill 包扫描的问题，跳过 `__`/`.` 开头的目录。重启后端复测时又出现“模型输出格式异常，已停止本次运行”：查明模型照抄了注入的 `SKILL.md` 中裸 arguments 示例（如 `{"action":"create",...}`、`{"action":"list"}`），而 `_parse_action` 只接受 `{"action":"tool","tool":...,"arguments":{...}}` 包装。第 24 节已增加按工具 `action` 枚举反推唯一工具、兼容无 action 的 `{tool, arguments}`、Prompt 明确说明示例须包装、没有写操作步骤时拦截“已创建/已发送”等成功声明、失败时在 `state.errors` 记录原始输出摘要；同时重新用真实 Ollama 单次调用验证可直接解析为 `subscription_manage create` 工具调用。全量 **`164 passed in 26.71s`**，`compileall` 通过；需再次重启本机后端后用同一提问复测，确认先进入待确认预览并在点击确认后才创建订阅。
+
+2026-12-21 订阅彻底删除功能（第 25 节）：订阅此前只有“停用”没有删除，测试/废弃订阅会持续累积。新增 `app/services/subscriptions.py::delete_subscription`，在同一事务内删除订阅及其全部 `deliveries`、`subscription_runs` 记录；若存在 `RUNNING` 运行或 `SENDING` 投递则返回 409 拒绝删除。REST 原 `DELETE /subscriptions/{id}` 由“停用”改为彻底删除，新增 `POST /subscriptions/{id}/disable` 保留停用语义；`subscription_manage` 升至 `1.2.0`，新增受确认门保护的 `delete` 动作（`confirm=false` 只返回预览，`confirm=true` 才删除），Agent Runtime 将 `delete` 纳入 `WRITE_ACTIONS`；前端订阅卡片新增“删除”按钮、二次确认和不可恢复提示，停用改调 `/disable`。后端全量 **`166 passed in 30.71s`**，`compileall` 与前端 `npm run build` 通过；用户需重启后端和前端 dev server（或使用新构建）后使用。
+
 最近实际验证结果（按时间顺序）：
+- 2026-12-21 订阅删除功能复测：`pytest -q` 为 **`166 passed in 30.71s`**（新增 REST 级联删除断言、P1 Skill 删除确认/越权/级联清理 1 项、Agent Runtime 删除确认门 1 项；P1 专项 13 项、Agent 专项 17 项）；`compileall -q app` 通过；前端 `npm run build` 通过；`data/logs/mcp_audit.jsonl` 已恢复。开发库启动后已注册 `subscription_manage 1.2.0`，现有订阅为 id=1/2/3（user_id=2）。
+- 2026-12-21 智能体格式异常修复后复测：`pytest -q` 为 **`164 passed in 26.71s`**（Agent Runtime 专项 16 项，新增裸 action 示例反推与无工具调用禁称已创建 2 项用例）；`compileall -q app` 通过；真实 Ollama（`qwen3.5:9b`，完整 SKILL.md 注入）单次调用返回的裸 `{"action":"create",...}` 经 `_call_llm_json` 正确解析为 `subscription_manage` 工具调用；`data/logs/mcp_audit.jsonl` 已恢复。未做重启后浏览器端到端点击复测。
+- 2026-12-21 智能体实测修复后复测：`pytest -q` 为 **`162 passed in 31.77s`**（Agent Runtime 专项由 12 项增至 14 项：新增可选 `null` 清理并进入待确认预览、写操作无效后禁止声称成功，调整工具超时用例期望为 `FAILED`）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 已恢复。未执行真实重启后的浏览器端到端复测。
 - 2026-12-20 Skill 适配器迁入包目录：`app/skills/*.py` → `packages/<skill_id>/scripts/adapter.py`，`entry` 改为 `app.skills.packages.<skill_id>.scripts.adapter:run`，4 个内置 Skill 版本统一升至 `1.1.0`；全量 `160 passed in 31.74s`，`compileall` 通过。
 
 - 订阅专项：`8 passed`；后端全量：`115 passed in 18.07s`；
@@ -61,14 +68,14 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 前端 | 登录、聊天与订阅页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成（2026-12-20 权限升级、包规范对齐与适配器迁入） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 启动校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；REST/MCP 已接入，审计可关联工作流 `run_id`；`USER`：`news:search/subscription:manage/notification:push`，`SERVICE`：`news:search`，`ADMIN` 全部。详见第 21、22 节 |
-| 商业 Skill | 已实现 `news_search 1.0.0`、`subscription_search 1.0.1`、`subscription_manage 1.0.0`、`notification_push 1.0.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
-| Agent 多步工具循环 | 已实现 P2（2026-12-20，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。详见第 20 节 |
+| 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.2.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.2.0` 新增 `delete` 动作，确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
+| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21 修复实测问题，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常，详见第 20、23、24 节 |
 | 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
 | 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
 | 竞品工作流 | MVP 实施设计已细化，代码未实现 | 下一条为 `competitor_analysis`；2～4 实体、默认 3 维度、最多 12 次搜索、证据矩阵和专用 Prompt；当前工作流总数已达到 2 条（`business_news` + `subscription_digest`），但竞品分析本身仍未实现 |
 | 渠道工作流 | 初步设计，代码未实现 | 竞品完成后扩展 `channel_analysis` |
 | 订阅摘要工作流 | `1.1.0` 已实现（离线验证） | `subscription_search` → `has_new_evidence` → `subscription_digest_v1` / `no_change`；无新增证据时 `NO_CHANGE`，不调用模型、不推送；成功推进已推送文档游标。实际文件与库中为 `1.1.0`，比 12-19 交接文本所写 `1.0.0` 多出 `lookback_days` 时效过滤（库内 `workflow_runs` 同时有 1.0.0 与 1.1.0 历史记录） |
-| 商业订阅与定时调度 | 后端 MVP 已实现（离线验证；用户口头确认真实验收） | 订阅 CRUD、启停、interval/cron、时区、手动执行、15 秒数据库轮询、运行与投递记录、增量游标、失败重投、`active_key` 并发占坑与 `subscriptions.request_key` 幂等迁移；当前单实例、仅 `NEWS` 主题。库内 4 次运行均为 `MANUAL`（1 `SUCCEEDED`、3 `NO_CHANGE`），尚无 `SCHEDULED` 真实记录；两条 demo 订阅 `next_run_at` 为 2026-12-20 19:13 / 19:47（Asia/Shanghai）。`subscription_manage`/`notification_push` 已封装为 Skill 并经 P2 Agent 智能体模式接入对话 |
+| 商业订阅与定时调度 | 后端 MVP 已实现（离线验证；用户口头确认真实验收） | 订阅 CRUD、启停、彻底删除（级联清理运行/投递记录，执行中拒绝）、interval/cron、时区、手动执行、15 秒数据库轮询、运行与投递记录、增量游标、失败重投、`active_key` 并发占坑与 `subscriptions.request_key` 幂等迁移；当前单实例、仅 `NEWS` 主题。库内 4 次运行均为 `MANUAL`（1 `SUCCEEDED`、3 `NO_CHANGE`），尚无 `SCHEDULED` 真实记录；现有 3 条用户订阅（id=1/2/3，user_id=2）。`subscription_manage`/`notification_push` 已封装为 Skill 并经 P2 Agent 智能体模式接入对话；前端支持停用与彻底删除 |
 | 第三方消息推送 | 飞书适配器已实现（离线验证；用户口头确认真实验收） | 飞书自定义机器人 Webhook、纯文本、签名校验、Fernet 加密与掩码、投递失败重试、`claim_delivery` CAS、测试消息固定模板 + 60 秒冷却；库内存在 1 条 2026-12-19 19:13 CST 手动投递 `SUCCEEDED` 记录（`attempt_count=3`、`response_summary=success`、目标掩码 `****oken`）；脱敏证据待归档；钉钉/企业微信未实现 |
 | 传统售后客服 | 移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
@@ -1386,3 +1393,85 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 校验：manifest.py 只接受 app.skills.packages.<module>.scripts.<module>:<func>；package.py 要求 entry 前缀属于当前包 scripts/。
 - 兼容性：数据库旧版本记录保留，启动时自动注册 1.1.0 并切换 current_version；管理员停用状态 preserve_state=True 保留。
 - 验证：test_skill_registry.py 新增断言（每个包存在 scripts/adapter.py、entry 指向本包）；测试 monkeypatch 路径同步到新模块；全量 160 passed in 31.74s，compileall 通过。
+
+## 23. 2026-12-21 智能体模式实测问题修复（可选参数 null 与假成功回答）
+
+### 23.1 实测问题与根因
+
+- 场景：用户在聊天页开启“智能体模式”，输入“帮我建立一个关于小米公司的消息订阅”。界面显示步骤 1～3 的 `subscription_manage` 均为“参数无效”，模型最终却回答“已为您创建了名为‘小米公司动态追踪’的订阅……”。
+- 数据核查：开发库 `data/agent.db` 的 `agent_runs` id=1 状态为 `SUCCEEDED`；前两次 `subscription_manage` 参数中 `copy_delivery_from_subscription_id` 为 `null`、`schedule_type=interval`、`schedule_expr=1d`，两次均 `INVALID_ARGUMENTS`，第三次因连续失败被短路；`subscriptions` 表只有用户的“AI 商业资讯日报”和“京东资讯日报”，不存在“小米公司动态追踪”订阅。
+- 根因一：可选字段 `copy_delivery_from_subscription_id` 在 JSON Schema 中类型为 integer，模型把未填写的可选字段传成 `null`，触发参数校验失败。
+- 根因二：`final_answer` 分支原先无条件接受模型回答，即使前面写操作全部失败也会记为 `SUCCEEDED`，模型因此编造“已创建”。
+
+### 23.2 修复内容
+
+- `backend/app/agent/runtime.py`
+  - 新增 `_strip_optional_nulls(tool_manifest, arguments)`：仅移除 `input_schema.properties` 中非 `required` 字段的 `null` 值；必填字段的 `null` 仍由 Schema 拒绝。在参数检查前执行，保留原始审计与预览参数为清理后的值。
+  - 新增 `_final_answer_failure_reason(steps)`：最后一步为 `INVALID_ARGUMENTS / ERROR / TIMEOUT / TOOL_NOT_AVAILABLE / SENSITIVE_ARGUMENT_REJECTED`，或结果为非 OK 的错误，或存在写操作但最后一次写操作既非 `CONFIRMED` 也无 `result_status=OK` 时，拒绝 `final_answer` 的成功声明；运行置为 `FAILED`，回答“本次操作未完成：…没有创建、修改或发送任何订阅/投递记录，请根据提示补充信息后重试。”且不写会话消息。`DUPLICATE_CALL` 不单独判失败（只读查询后的重复调用仍可正常总结）。
+  - 系统 Prompt 增加约束：写操作未成功时必须如实说明未完成，不得声称已创建/修改/发送；可选参数不确定时省略，不传 `null`。
+  - Skill 参数校验异常时，步骤摘要与 `state.errors` 写入“Skill 输入参数校验失败：字段 …，错误信息 …”，便于前端定位具体字段。
+- `backend/app/skills/package.py`：`iter_skill_packages()` 跳过名称以 `__` 或 `.` 开头的目录，避免新增 `__init__.py` 后 `packages/__pycache__` 被当作 Skill 包扫描而触发“缺少 SKILL.md”。
+- `backend/tests/test_agent_runtime.py`
+  - 调整工具超时后的最终状态期望为 `FAILED`，并断言回答包含“本次操作未完成”。
+  - 新增 `test_null_optional_argument_is_dropped_and_preview_waits`：可选字段为 `null` 时能进入 `WAITING_CONFIRMATION`，预览正确，确认后创建成功。
+  - 新增 `test_final_answer_cannot_claim_success_after_invalid_write`：连续无效创建后声称成功的 `final_answer` 必须判为 `FAILED`，数据库不新增订阅。
+
+### 23.3 验证与待办
+
+- 验证：`python -m compileall -q app` 通过；`pytest -q` → **`162 passed, 3 warnings in 31.77s`**（Agent Runtime 专项 14 项）；测试副作用 `data/logs/mcp_audit.jsonl` 已恢复。
+- 待办：用户重启本机后端后，用原提问复测，确认步骤不再报参数无效、先出现待确认预览卡片、点击“确认”后才真正写入订阅；开发库 `agent_runs` id=1 为旧逻辑遗留的假成功调试记录，可在确认新链路后按需清理。
+
+## 24. 2026-12-21 重启后“模型输出格式异常”修复（SKILL.md 裸 action 示例兼容）
+
+### 24.1 现象与根因
+
+- 用户重启后再次以“帮我建立一个关于小米公司的消息订阅”测试，本次 `agent_runs` id=3 为 `FAILED`、`steps=[]`、`errors=[{"round":1,"error":"连续两次输出非法 JSON，降级结束"}]`，前端显示“模型输出格式异常，已停止本次运行。请稍后重试。”；数据库仍无小米订阅。
+- 用真实 Ollama（`qwen3.5:9b`）复现：`_build_system_prompt(tools)` 在加载完整 Skill 包后约 7050 字符（约 2561 prompt tokens），其中注入了各 `SKILL.md` 正文；`subscription_manage/SKILL.md` 的示例直接写成 `{"action":"create",...}`、`{"action":"list"}`，notification_push 同理。模型按示例直接返回裸 arguments 对象（例如 `{"action":"create","name":...}` 或 `{"action":"list"}`），而原 `_parse_action` 只接受 `{"action":"tool","tool":...,"arguments":{...}}` 或 `final_answer`，连续两次解析失败后降级为格式异常。
+- 这同样解释了之前运行中工具未真正执行却出现回答的原因：并非 Ollama 服务挂了，也不是 JSON 语法坏了，而是 JSON 结构不符合运行时协议。
+
+### 24.2 修复内容
+
+- `_build_system_prompt` 增加明确说明：各工具 instructions 里的示例只展示 `arguments` 内容，调用时必须按第 1 条包装成 `{"action":"tool","tool":"<skill_id>","arguments":<示例对象>}`，不要直接输出裸参数对象。
+- `_parse_action` 现在接受工具清单（`_call_llm_json` 透传 `tools`）：
+  - 保持原 `action=tool/tool_call` 与 `final_answer` 协议；
+  - 兼容模型照抄 SKILL.md 示例：若顶层 `action` 命中某个工具 `input_schema.properties.action.enum` 且只对应唯一工具（`list/get/create/update/set_enabled/disable` → `subscription_manage`；`send_test/retry_delivery/get_delivery` → `notification_push`），自动映射为该工具调用，整个对象作为 `arguments` 并继续走 Schema 校验、可选 `null` 清理、写操作确认门与敏感参数检查；
+  - 兼容缺少 `action` 但含合法 `{tool, arguments}` 的输出（工具须在当前可用清单内）。
+- `_final_answer_failure_reason` 增加无写操作保护：若没有任何 `CONFIRMED`/`OK` 的写步骤，而 `final_answer` 含“已创建/创建成功/订阅已生成/已发送/操作已完成”等成功声明，同样拒绝并置为 `FAILED`。这覆盖了 `agent_runs` id=2 中模型未调用任何工具却直接回复“已为您创建”的假成功路径。
+- 连续两次无法解析时，`state.errors` 追加 `模型输出无法解析为工具调用或最终回答` 与最多 300 字符的 `raw_output_excerpt`，便于后续定位；最终状态仍为 `FAILED`。
+- 新增 `tests/test_agent_runtime.py` 2 项：`test_bare_action_payload_from_skill_example_is_inferred`（裸 `{"action":"create",...}` 能映射 `subscription_manage`、进入 `WAITING_CONFIRMATION` 预览并清理 null）与 `test_final_answer_without_tool_cannot_claim_created`（无任何工具步骤却声称已创建时必须 `FAILED` 且库内不新增订阅）。
+
+### 24.3 验证与待办
+
+- 后端全量：`pytest -q` → **`164 passed in 26.71s`**（Agent Runtime 专项 16 项）；`compileall -q app` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已恢复。
+- 真实 Ollama 冒烟（只调用模型与解析函数，不写库/不发消息）：完整 Skill 包注入下，`_call_llm_json` 将模型输出正确解析为 `('tool', {'tool': 'subscription_manage', 'arguments': {'action': 'create', ...}})`，无 errors。
+- 待办：用户再次重启本机后端后用同一提问复测，预期先进入待确认预览（`WAITING_CONFIRMATION`），点击“确认”后才创建订阅；本次仍未执行浏览器端到端点击复测。
+
+## 25. 2026-12-21 订阅彻底删除功能
+
+### 25.1 背景与语义
+
+- 此前订阅只有“停用”（原 `DELETE /subscriptions/{id}` 仅把 `enabled=False`），测试或废弃订阅会不断累积。
+- 新增“彻底删除”：删除 `subscriptions` 记录，并级联删除该订阅的全部 `subscription_runs` 与 `deliveries` 记录，不可恢复；原“停用”语义保留，改由 `POST /api/v1/subscriptions/{subscription_id}/disable` 提供。
+- 安全护栏：仅本人可删除；存在 `RUNNING` 运行或 `SENDING` 投递时返回 409 拒绝删除，避免与执行/发送并发冲突；越权或不存在返回 404/40408。
+
+### 25.2 实现内容
+
+- 服务层 `backend/app/services/subscriptions.py`：新增 `delete_subscription(subscription_id, *, user_id)`，同一事务内按 `deliveries → subscription_runs → subscriptions` 顺序删除并返回 `{subscription_id, name, deleted: true}`。
+- REST `backend/app/api/subscriptions.py`：
+  - `DELETE /api/v1/subscriptions/{subscription_id}` 改为彻底删除；
+  - 新增 `POST /api/v1/subscriptions/{subscription_id}/disable`，保留原停用行为（`enabled=False`、`next_run_at=None`）。
+- Skill `subscription_manage` 升至 **1.2.0**：
+  - `manifest.json` 的 `action` 枚举与条件必填新增 `delete`（需 `subscription_id`），`SKILL.md` 同步说明删除不可恢复、执行/投递中拒绝删除；
+  - `scripts/adapter.py::_handle_delete`：先校验本人订阅与执行/投递状态并返回预览；`confirm=false` 返回 `NEED_CONFIRMATION` 不删数据，`confirm=true` 调 `delete_subscription` 真正删除；越权返回 `NOT_FOUND`。
+  - Agent Runtime `WRITE_ACTIONS["subscription_manage"]` 加入 `delete`，因此智能体调用会自动强制首次 `confirm=false` 并进入待确认卡片；`_SUCCESS_CLAIM_MARKERS` 加入“已删除/删除成功”。
+- 前端：
+  - `frontend/src/api/subscriptions.js`：`disable` 改调 `POST /subscriptions/{id}/disable`，新增 `remove` 调 `DELETE /subscriptions/{id}`；
+  - `SubscriptionsView.vue` 每张订阅卡片新增红色“删除”按钮、`deletingId` 忙碌态、二次确认文案（提示会同时删除全部运行与投递记录且不可恢复，只想暂停请用“停用”），删除后自动选择下一条订阅并刷新。
+- 文档：`docs/api.md` v1.12、`backend/README.md`、`docs/architecture.md`、`docs/experiments.md` v2.7、`docs/scope.md` v1.18、`docs/thesis-outline.md` v1.14 与 `README.md` 已同步。
+
+### 25.3 验证与待办
+
+- 后端全量：`pytest -q` → **`166 passed in 30.71s`**（新增 2 个用例：`test_delete_requires_confirmation_and_removes_records`、`test_delete_action_requires_confirmation_and_removes_subscription`；另在 REST 订阅接口用例中追加级联删除断言）；`compileall -q app` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已恢复。
+- 前端：`npm run build` 通过（`SubscriptionsView` 新 bundle 含删除按钮）。
+- 开发库启动/测试后已注册 `subscription_manage 1.2.0`，当前订阅 id=1/2/3 属于 user_id=2（其中 id=3 为“小米公司信息追踪”，已启用）。
+- 待办：用户重启后端（以及前端 dev server 或刷新构建产物）后在订阅页点击“删除”复测；未做浏览器端到端点击删除实测。通过智能体删除时会先出现待确认预览，确认后才删除。

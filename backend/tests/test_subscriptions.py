@@ -636,6 +636,23 @@ def test_subscription_api_secrets_manual_run_and_owner_isolation(monkeypatch) ->
             f"/api/v1/subscription-runs/{run_id}", headers=other_headers
         ).status_code == 404
 
-        disabled = client.delete(f"/api/v1/subscriptions/{subscription_id}", headers=headers)
+        disabled = client.post(
+            f"/api/v1/subscriptions/{subscription_id}/disable", headers=headers
+        )
+        assert disabled.status_code == 200, disabled.text
         assert disabled.json()["data"]["enabled"] is False
         assert disabled.json()["data"]["next_run_at"] is None
+
+        deleted = client.delete(f"/api/v1/subscriptions/{subscription_id}", headers=headers)
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["data"]["deleted"] is True
+        assert deleted.json()["data"]["subscription_id"] == subscription_id
+        assert client.get(
+            f"/api/v1/subscriptions/{subscription_id}", headers=headers
+        ).status_code == 404
+        assert client.get("/api/v1/subscription-runs", headers=headers).json()["data"]["total"] == 0
+        assert client.get("/api/v1/deliveries", headers=headers).json()["data"]["total"] == 0
+        with SessionLocal() as db:
+            assert db.get(Subscription, subscription_id) is None
+            assert db.query(SubscriptionRun).filter_by(subscription_id=subscription_id).count() == 0
+            assert db.query(Delivery).filter_by(subscription_id=subscription_id).count() == 0

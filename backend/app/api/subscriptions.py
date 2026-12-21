@@ -19,6 +19,7 @@ from app.services.subscriptions import (
     TEST_TRIGGER,
     compute_next_run,
     create_subscription,
+    delete_subscription,
     deliver_delivery,
     delivery_dict,
     execute_subscription,
@@ -177,7 +178,7 @@ def update_subscription(
     return ok(request, subscription_dict(row))
 
 
-@router.delete("/subscriptions/{subscription_id}", summary="停用订阅")
+@router.post("/subscriptions/{subscription_id}/disable", summary="停用订阅")
 def disable_subscription(
     subscription_id: int,
     request: Request,
@@ -190,6 +191,15 @@ def disable_subscription(
     db.commit()
     db.refresh(row)
     return ok(request, subscription_dict(row))
+
+
+@router.delete("/subscriptions/{subscription_id}", summary="删除订阅及其运行、投递记录")
+def remove_subscription(
+    subscription_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> JSONResponse:
+    return ok(request, delete_subscription(subscription_id, user_id=current_user.id))
 
 
 @router.post("/subscriptions/{subscription_id}/run", summary="立即执行订阅")

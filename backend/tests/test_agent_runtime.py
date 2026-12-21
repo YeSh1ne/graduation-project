@@ -388,9 +388,199 @@ def test_tool_timeout_is_observed_and_run_can_finish(monkeypatch) -> None:
         lambda *args, **kwargs: (_ for _ in ()).throw(AppError(504, 50401, "Skill 调用超时")),
     )
     result = run_agent("帮我看看订阅", user)
-    assert result["status"] == "SUCCEEDED"
+    assert result["status"] == "FAILED"
     assert result["state"]["steps"][0]["status"] == "TIMEOUT"
     assert result["state"]["errors"][0]["error"] == "Skill 调用超时"
+    assert "本次操作未完成" in result["state"]["answer"]
+
+
+def test_null_optional_argument_is_dropped_and_preview_waits(monkeypatch) -> None:
+    user = _user()
+    source_id = _subscription(user)
+    _mock_llm(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "action": "tool",
+                    "tool": "subscription_manage",
+                    "arguments": {
+                        "action": "create",
+                        "name": "小米公司动态追踪",
+                        "query": "小米公司 最新新闻 产品发布 财报 股价",
+                        "schedule_type": "interval",
+                        "schedule_expr": "1d",
+                        "timezone": "Asia/Shanghai",
+                        "copy_delivery_from_subscription_id": None,
+                        "request_key": "xiaomi-news-sub-001",
+                        "confirm": True,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        ],
+    )
+    result = run_agent("帮我建立一个关于小米公司的消息订阅", user)
+    assert result["status"] == "WAITING_CONFIRMATION"
+    step = result["state"]["steps"][0]
+    assert step["status"] == "NEED_CONFIRMATION"
+    assert "copy_delivery_from_subscription_id" not in step["arguments"]
+    pending = result["state"]["pending"]
+    assert pending["tool"] == "subscription_manage"
+    assert "copy_delivery_from_subscription_id" not in pending["arguments"]
+    assert pending["preview"]["name"] == "小米公司动态追踪"
+    assert pending["preview"]["copied_from_subscription_id"] == source_id
+
+    confirmed = run_agent("确认", user, conversation_id=result["conversation_id"])
+    assert confirmed["status"] == "SUCCEEDED"
+    assert confirmed["state"]["steps"][0]["status"] == "CONFIRMED"
+
+
+def test_final_answer_cannot_claim_success_after_invalid_write(monkeypatch) -> None:
+    user = _user()
+    _subscription(user)
+
+    def invalid_arguments(request_key: str) -> str:
+        return json.dumps(
+            {
+                "action": "tool",
+                "tool": "subscription_manage",
+                "arguments": {
+                    "action": "create",
+                    "name": "小米公司动态追踪",
+                    "query": "小米公司 最新新闻",
+                    "schedule_type": "interval",
+                    "timezone": "Asia/Shanghai",
+                    "request_key": request_key,
+                    "confirm": False,
+                },
+            },
+            ensure_ascii=False,
+        )
+
+    _mock_llm(
+        monkeypatch,
+        [
+            invalid_arguments("xiaomi-bad-001"),
+            invalid_arguments("xiaomi-bad-002"),
+            json.dumps(
+                {
+                    "action": "final_answer",
+                    "answer": "为您创建了名为“小米公司动态追踪”的订阅，订阅已生成。",
+                },
+                ensure_ascii=False,
+            ),
+        ],
+    )
+    result = run_agent("帮我建立一个关于小米公司的消息订阅", user)
+    assert result["status"] == "FAILED"
+    assert [step["status"] for step in result["state"]["steps"]] == [
+        "INVALID_ARGUMENTS",
+        "INVALID_ARGUMENTS",
+    ]
+    assert "本次操作未完成" in result["state"]["answer"]
+    assert "为您创建" not in result["state"]["answer"]
+    with SessionLocal() as db:
+        assert db.scalar(
+            select(func.count()).select_from(Subscription).where(Subscription.user_id == user.id)
+        ) == 1
+
+
+def test_final_answer_without_tool_cannot_claim_created(monkeypatch) -> None:
+    """未调用任何写工具却直接声称已创建订阅时，必须判失败且不落库。"""
+    user = _user()
+    _subscription(user)
+    _mock_llm(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "action": "final_answer",
+                    "answer": "已为您创建名为“小米公司动态追踪”的订阅，订阅已生成。",
+                },
+                ensure_ascii=False,
+            )
+        ],
+    )
+    result = run_agent("帮我建立一个关于小米公司的消息订阅", user)
+    assert result["status"] == "FAILED"
+    assert result["state"]["steps"] == []
+    assert "本次操作未完成" in result["state"]["answer"]
+    assert "已为您创建" not in result["state"]["answer"]
+    with SessionLocal() as db:
+        assert db.scalar(
+            select(func.count()).select_from(Subscription).where(Subscription.user_id == user.id)
+        ) == 1
+
+
+def test_delete_action_requires_confirmation_and_removes_subscription(monkeypatch) -> None:
+    user = _user()
+    subscription_id = _subscription(user)
+    _mock_llm(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "action": "tool",
+                    "tool": "subscription_manage",
+                    "arguments": {
+                        "action": "delete",
+                        "subscription_id": subscription_id,
+                        "confirm": True,
+                    },
+                }
+            )
+        ],
+    )
+    result = run_agent("帮我删除这个订阅", user)
+    assert result["status"] == "WAITING_CONFIRMATION"
+    pending = result["state"]["pending"]
+    assert pending["tool"] == "subscription_manage"
+    assert pending["arguments"]["action"] == "delete"
+    assert pending["preview"]["action"] == "delete"
+    with SessionLocal() as db:
+        assert db.get(Subscription, subscription_id) is not None
+
+    confirmed = run_agent("确认", user, conversation_id=result["conversation_id"])
+    assert confirmed["status"] == "SUCCEEDED"
+    assert confirmed["state"]["steps"][0]["status"] == "CONFIRMED"
+    assert confirmed["state"]["steps"][0]["result_status"] == "OK"
+    with SessionLocal() as db:
+        assert db.get(Subscription, subscription_id) is None
+
+
+def test_bare_action_payload_from_skill_example_is_inferred(monkeypatch) -> None:
+    """模型照抄 SKILL.md 示例直接输出 arguments 时，应映射回对应工具而不是报格式异常。"""
+    user = _user()
+    source_id = _subscription(user)
+    _mock_llm(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "action": "create",
+                    "name": "小米公司动态追踪",
+                    "query": "小米公司 最新新闻 产品发布 财报 股价",
+                    "schedule_type": "interval",
+                    "schedule_expr": "1d",
+                    "timezone": "Asia/Shanghai",
+                    "copy_delivery_from_subscription_id": None,
+                    "request_key": "xiaomi-bare-action-001",
+                    "confirm": False,
+                },
+                ensure_ascii=False,
+            )
+        ],
+    )
+    result = run_agent("帮我建立一个关于小米公司的消息订阅", user)
+    assert result["status"] == "WAITING_CONFIRMATION"
+    step = result["state"]["steps"][0]
+    assert step["tool"] == "subscription_manage"
+    assert step["status"] == "NEED_CONFIRMATION"
+    assert step["arguments"]["action"] == "create"
+    assert "copy_delivery_from_subscription_id" not in step["arguments"]
+    assert result["state"]["pending"]["preview"]["name"] == "小米公司动态追踪"
+    assert result["state"]["pending"]["preview"]["copied_from_subscription_id"] == source_id
 
 
 def _api_headers(client: TestClient) -> tuple[dict[str, str], int]:

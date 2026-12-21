@@ -146,7 +146,11 @@ def iter_skill_packages(packages_dir: Path) -> list[SkillPackage]:
         raise AppError(500, 50004, "Skill 包目录不存在", str(packages_dir))
     packages: list[SkillPackage] = []
     seen: set[str] = set()
-    for directory in sorted(item for item in packages_dir.iterdir() if item.is_dir()):
+    for directory in sorted(
+        item
+        for item in packages_dir.iterdir()
+        if item.is_dir() and not item.name.startswith(("__", "."))
+    ):
         package = load_skill_package(directory)
         if package.directory.name != package.name:
             raise AppError(

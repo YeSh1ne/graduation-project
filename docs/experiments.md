@@ -1,7 +1,7 @@
 # 评测与实验方案
 
-> 版本：v2.3　日期：2026-12-20  
-> 当前补充：P2 Agent Runtime 12 项离线测试、Skill 包 `SKILL.md` 结构校验 2 项，后端 160 项通过；尚缺真实 Ollama 多步对话与浏览器端到端验收记录  
+> 版本：v2.7　日期：2026-12-21  
+> 当前补充：订阅管理新增彻底删除（REST + `subscription_manage 1.2.0` `delete` + 前端删除按钮）；P2 Agent Runtime 17 项、P1 Skill 13 项离线测试，后端 166 项通过；尚缺真实 Ollama 多步对话与浏览器端到端验收记录  
 > 目标：为论文第 5 章提供可复现的检索、生成、Agent/工作流、商业订阅、第三方投递、系统与部署实验  
 > 对应范围：[scope.md](scope.md)
 
@@ -121,6 +121,26 @@
 - 校验：新增 `backend/app/skills/package.py`，校验 frontmatter 合法、`name` 2～64 且为小写字母/数字/连字符/下划线、`description` 非空且 ≤1024、正文非空、目录名 = `name` = `manifest.skill_id`、`SKILL.md` 与 manifest 的 `description` 一致；不合法抛 `400/40002`。
 - 运行时：`SkillRegistry` 维护 `SkillPackage` 缓存，`list_skills()`/`get_skill()` 返回的字典附加 `instructions`；`app/agent/runtime.py` 在系统 Prompt 的工具说明中注入 `instructions`，使模型能看到 `SKILL.md` 的使用说明与确认约束。后续将 4 个适配器迁入各包 `scripts/adapter.py`，`manifest.entry` 改为 `app.skills.packages.<skill_id>.scripts.adapter:run`，内置版本统一升至 `1.1.0`。
 - 验证：新增/更新 `test_skill_registry.py` 2 项用例（内置 4 个包均符合布局且正文可读取；缺 `SKILL.md`、`name` 不一致、缺 `description` 均被拒绝），并在 `test_agent_runtime.py` 断言系统 Prompt 包含 `SKILL.md` 正文；后端全量 **`160 passed in 32.28s`**，`compileall` 退出码 0。前端无改动，沿用此前通过的 `npm run build`。
+
+### 1.12 智能体模式实测修复（2026-12-21）
+
+- 问题：真实提问“帮我建立一个关于小米公司的消息订阅”在智能体模式下连续三次 `subscription_manage` 报“参数无效”，模型仍声称已创建；核查数据库无该订阅。
+- 根因：模型将可选整数参数 `copy_delivery_from_subscription_id` 传为 `null` 导致 JSON Schema 校验失败；`final_answer` 未校验工具执行结果，写操作失败后仍被当作成功总结。
+- 修复：Runtime 调用前删除非必填字段的 `null`（必填字段仍校验）；`final_answer` 前检查最后一步状态与写操作结果，未成功则标记 `FAILED` 并回答“本次操作未完成”，不写会话消息；系统 Prompt 增加不得编造成功与可选参数省略的约束；参数校验失败时记录字段路径；`iter_skill_packages()` 跳过 `__pycache__` 与隐藏目录。
+- 测试：新增可选 `null` 清理并进入确认预览、写操作无效后禁止声称成功 2 项，工具超时用例调整期望为 `FAILED`；Agent Runtime 专项 14 项，后端全量 **`162 passed, 3 warnings in 31.77s`**，`compileall` 通过。
+
+### 1.13 重启后模型输出格式异常修复（2026-12-21）
+
+- 问题：重启后端复测智能体模式时报“模型输出格式异常，已停止本次运行”，运行 `FAILED` 且无工具步骤。
+- 根因：注入系统 Prompt 的 `SKILL.md` 示例为裸 arguments（`{"action":"create",...}`/`{"action":"list"}`），模型照抄示例输出，而 Runtime 原解析器只接受 `{"action":"tool","tool":...,"arguments":{...}}` 包装。
+- 修复：Prompt 明确说明示例须包装为工具调用；`_parse_action` 按可用工具 `action` 枚举唯一映射裸 action 到对应工具（并兼容合法 `{tool, arguments}`）；`_final_answer_failure_reason` 在没有任何写步骤时拦截“已创建/已发送”等成功声明；解析失败在 `state.errors` 记录最多 300 字原始输出摘要；新增裸 action 示例反推与无工具声称创建失败 2 项用例。
+- 验证：Agent Runtime 专项 16 项，后端全量 **`164 passed in 26.71s`**，`compileall` 通过；真实 Ollama `qwen3.5:9b` 单次调用经 `_call_llm_json` 正确解析为 `subscription_manage create` 工具调用（未写库/未发消息）。
+
+### 1.14 订阅彻底删除功能（2026-12-21）
+
+- 背景：订阅页面只有停用没有删除，测试订阅会不断累积。
+- 实现：新增 `services/subscriptions.py::delete_subscription`，在同一事务删除订阅及其全部 `deliveries`、`subscription_runs` 记录；存在 `RUNNING` 运行或 `SENDING` 投递时返回 409 拒绝删除。REST 改为 `DELETE /subscriptions/{id}` 彻底删除，新增 `POST /subscriptions/{id}/disable` 保留原停用语义；`subscription_manage` 升至 `1.2.0` 并新增 `delete` 写动作（`confirm=false` 只返回预览，`confirm=true` 才删除），Agent Runtime 的 `WRITE_ACTIONS` 纳入 `delete`；前端订阅卡片新增“删除”按钮与二次确认，明确提示会同时删除全部运行/投递记录且不可恢复。
+- 验证：新增 REST 级联删除断言、Skill 删除确认/越权/级联清理测试、Agent 删除确认门测试；后端全量 **`166 passed in 30.71s`**，`compileall` 与前端 `npm run build` 通过。
 
 ## 2. 评测集
 

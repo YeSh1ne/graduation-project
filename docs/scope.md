@@ -1,7 +1,7 @@
 # 范围声明（Scope Statement）
 
 > 项目：商业资讯与客户服务的 Agent 系统开发  
-> 版本：v1.15　日期：2026-12-20  
+> 版本：v1.18　日期：2026-12-21  
 > 技术路线：Python 单栈  
 > 目标硬件：RTX 4060 Laptop 8GB 显存 / 16GB 内存  
 > 默认决策：不接入真实支付；只保留 Token 账本与模拟充值  
@@ -247,3 +247,21 @@
 - 4 个内置 Skill 的 Python 适配器从 `backend/app/skills/*.py` 迁入 `backend/app/skills/packages/<skill_id>/scripts/adapter.py`，各包新增 `__init__.py` 与 `scripts/__init__.py`；`manifest.json` 的 `entry` 改为 `app.skills.packages.<skill_id>.scripts.adapter:run`。
 - 因入口契约变化，4 个内置 Skill 版本统一升至 `1.1.0`（`news_search`、`subscription_search`、`subscription_manage`、`notification_push`）；`SkillManifest` 只接受位于 `app.skills.packages.<module>.scripts.<module>` 的入口，包加载器进一步要求入口属于当前 Skill 包；业务逻辑、权限模型、确认门与 MCP 暴露范围未变。
 - 验证：后端全量 `160 passed in 31.74s`（含 Skill 包布局测试断言 `scripts/adapter.py` 存在且 `entry` 指向本包）；`compileall` 通过；前端未改动。
+
+### 2026-12-21　智能体模式实测问题修复
+
+- 问题：真实提问创建“小米公司动态追踪”订阅时，可选参数 `copy_delivery_from_subscription_id=null` 导致 `subscription_manage` 参数校验失败，模型随后在工具未成功的情况下回答“已创建”。
+- 修复：Agent Runtime 调用前清理非必填字段的 `null`；`final_answer` 前校验最后一步与写操作结果，未成功则置为 `FAILED` 并如实说明“本次操作未完成”，不写会话消息；系统 Prompt 增加不得声称未成功操作完成的约束；Skill 参数校验错误附带字段路径；Skill 包扫描跳过 `__pycache__`/隐藏目录。
+- 验证：Agent Runtime 专项增至 14 项，后端全量 `162 passed in 31.77s`，`compileall` 通过；未做重启后的真实浏览器端到端复测。
+
+### 2026-12-21　重启后模型输出格式异常修复（SKILL.md 裸 action 示例兼容）
+
+- 问题：重启复测时运行 `FAILED`、无步骤，提示“模型输出格式异常”。复现确认模型照抄 `SKILL.md` 中 `{"action":"create",...}`/`{"action":"list"}` 这类裸 arguments 示例，而 Runtime 只接受 `{"action":"tool","tool":...,"arguments":{...}}` 包装。
+- 修复：系统 Prompt 说明 SKILL.md 示例须包装为工具调用；`_parse_action` 按可用工具的 `action` 枚举唯一映射裸 action 到对应工具，并兼容合法 `{tool, arguments}`；没有任何写步骤时拦截 final_answer 的“已创建/已发送”等成功声明；解析失败在 `state.errors` 保留最多 300 字符原始输出摘要；新增裸 action 示例反推与无工具声称创建失败测试。
+- 验证：后端全量 `164 passed in 26.71s`（Agent Runtime 专项 16 项），`compileall` 通过；真实 Ollama 单次调用经 `_call_llm_json` 正确解析为 `subscription_manage create` 工具调用；尚未做重启后的浏览器端到端点击验收。
+
+### 2026-12-21　订阅彻底删除功能
+
+- 背景：订阅目前只能停用，测试/废弃订阅不断累积，需要可彻底清理且不可恢复的删除能力。
+- 实现：新增 `delete_subscription` 事务删除订阅及其全部运行、投递记录；执行中（`RUNNING`）或投递中（`SENDING`）拒绝删除并返回 409。REST 改为 `DELETE /subscriptions/{id}` 彻底删除，新增 `POST /subscriptions/{id}/disable` 保留原停用语义；`subscription_manage` 升级至 `1.2.0` 并新增确认门保护的 `delete` 动作，Agent Runtime 将 `delete` 纳入写操作；前端订阅卡片新增“删除”按钮、二次确认和提示。
+- 验证：新增 REST、Skill 与 Agent 删除用例；后端全量 `166 passed in 30.71s`，`compileall` 通过，前端 `npm run build` 通过。删除仅处理本人订阅，越权返回 `NOT_FOUND`/404。
