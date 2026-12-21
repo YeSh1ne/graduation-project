@@ -1,0 +1,49 @@
+---
+name: subscription_manage
+description: "在当前登录用户名下管理商业订阅：列表、详情、创建、修改、启停。不接收 Webhook 或签名密钥等敏感参数；创建时只能复制本人既有订阅的加密投递配置，没有可用投递目标时提示先在订阅推送页配置；写操作 confirm=false 时只返回预览，confirm=true 才执行。"
+metadata:
+  version: "1.1.0"
+  owner: builtin
+---
+
+# 商业订阅管理
+
+## 何时使用
+
+用户要查看自己的订阅、查看某个订阅详情、创建定时资讯订阅、修改名称/主题/调度、启用或停用订阅时使用。
+
+## 动作与参数
+
+- `list`：列出当前用户全部订阅。
+- `get`：需要 `subscription_id`，查看单个订阅详情。
+- `create`：需要 `name`、`query`、`schedule_type`（`interval` / `cron`）、`schedule_expr`；可选 `timezone`、`lookback_days`、`enabled`、`copy_delivery_from_subscription_id`、`request_key`。
+- `update`：需要 `subscription_id`，可改 `name`、`query`、`schedule_type`、`schedule_expr`、`timezone`、`lookback_days`、`enabled`。
+- `set_enabled`：需要 `subscription_id` 与 `enabled`。
+- `disable`：需要 `subscription_id`，停用订阅并保留历史记录。
+
+## 确认与安全约束
+
+- 写操作（`create` / `update` / `set_enabled` / `disable`）首次调用必须传 `confirm=false`，只返回 `preview` 预览；系统会向用户展示预览并等待确认，确认后再以 `confirm=true` 执行。
+- 不要向用户索要 Webhook、签名密钥或投递地址；`create` 只能复制当前用户本人已有订阅的加密投递配置。
+- 没有可用投递目标时返回 `NEED_DELIVERY_TARGET`，提示用户先去“订阅推送”页面配置 Webhook。
+- 同一用户重复 `request_key` 会幂等返回既有订阅，不会重复创建。
+
+## 示例
+
+```json
+{"action": "list"}
+```
+
+```json
+{
+  "action": "create",
+  "name": "政策资讯日报",
+  "query": "新能源汽车政策最新变化",
+  "schedule_type": "interval",
+  "schedule_expr": "1d",
+  "timezone": "Asia/Shanghai",
+  "copy_delivery_from_subscription_id": 1,
+  "request_key": "create-policy-daily-001",
+  "confirm": false
+}
+```

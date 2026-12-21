@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 _SKILL_ID = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 _ENTRY = re.compile(
-    r"^app\.skills\.[a-z][a-z0-9_]*:[a-z_][a-z0-9_]*$"
+    r"^app\.skills\.packages\.[a-z][a-z0-9_]*\.scripts\.[a-z][a-z0-9_]*:[a-z_][a-z0-9_]*$"
 )
 
 

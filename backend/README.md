@@ -18,8 +18,8 @@ backend/
     db/                  SQLAlchemy 模型、会话与数据库迁移
     rag/                 采集、清洗、切片、向量化、检索、重排、搜索编排
     search/              平台选择、百度/360 搜索引擎爬虫、引擎合并去重、公开网页抓取与正文提取
-    agent/               查询分类与后续 Agent Runtime
-    skills/              Skill Registry、manifests、业务适配器与执行审计
+    agent/               Agent Runtime（意图路由、工具循环）、查询分类
+    skills/              Skill Registry、packages/<skill_id>/（SKILL.md + manifest.json）、业务适配器与执行审计
     workflows/           工作流引擎与流程定义
     mcp_server/          MCP Server 与 MCP Client
     eval/                评测脚本、数据集与结果
@@ -109,7 +109,7 @@ curl.exe -N -X POST "http://127.0.0.1:8000/api/v1/chat/stream" `
 
 浏览器端打开 `http://127.0.0.1:8000/docs` 也可以调用 `/api/v1/chat/stream`，但需要先登录并点击 **Authorize** 填入 Bearer Token；Swagger 的流式页面不一定适合观察逐事件输出，调试时优先使用上面的脚本。
 
-当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，内置 `news_search`、`cs_faq`；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录。原 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；完整的 Agent 多步工具循环和额度/Redis 尚未启用。当前知识库只由搜索入库资料构成（2026-12-20 开发库为 35 篇 / 85 个切片，固定来源种子文档已移除）；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
+当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，当前内置 `news_search 1.0.0`、`subscription_search 1.0.1`、`subscription_manage 1.0.0`、`notification_push 1.0.0`（历史 `cs_faq` 已删除）；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录。原 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；完整的 Agent 多步工具循环和额度/Redis 尚未启用。当前知识库只由搜索入库资料构成（2026-12-20 清理种子后为 35 篇 / 85 个切片，随后因真实对话与测试运行自然增长，当前校验为 49 篇 / 137 切片，以实际查询为准）；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
 
 ## 历史种子采集器（已不再作为知识库来源）
 
@@ -199,7 +199,7 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 | 工具 | 作用 |
 |---|---|
 | `kb_search` | 只查本地知识库，返回去重后的片段和相关度 |
-| `skill_list` | 列出当前用户可用的 Skill 版本 |
+| `skill_list` | 列出当前 `SERVICE` 可用的 Skill 版本（过滤 `data_scope=self` 及无权限项，不暴露订阅管理与消息推送） |
 | `skill_invoke` | 通过 Skill Registry 调用已注册 Skill |
 | `web_search` | 只调用百度/360 搜索引擎爬虫，返回公开网页结果，不抓取正文、不入库 |
 | `search_and_ingest` | 分类 → 搜索 → 抓取 → 入库 → 回查，返回新入库统计和证据片段 |
@@ -207,17 +207,20 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 
 2026-12-17 已用 MCP 客户端验证 `tools/list`、`kb_stats`、`kb_search` 和 `web_search` 调用；缺失或错误 API Key 返回 401，缺少 Key 配置返回 503。`skill_list`、`skill_invoke` 已加入 MCP 服务并由离线测试覆盖。当前 `MCP_API_KEY` 为本地开发值，交付前必须更换。
 
-## Skill Registry 与业务 Skill（2026-12-19）
+## Skill Registry 与业务 Skill（2026-12-20 更新）
 
-启动时自动加载 `app/skills/manifests/*.json`，并检查 `app.skills.<module>:<function>` 适配器是否可调用。当前内置：
+启动时自动加载 `app/skills/packages/*/{SKILL.md,manifest.json}`，并检查 `app.skills.<module>:<function>` 适配器是否可调用；每个包目录为 `SKILL.md`（YAML frontmatter 含 `name`/`description`，正文为使用说明）、`manifest.json`（执行契约）与 `scripts/adapter.py`（该 Skill 专属 Python 适配器），启动时校验目录名、frontmatter 与 manifest 一致且 `entry` 指向本包 `scripts/`，正文作为 `instructions` 注入智能体 Prompt。当前内置：
 
 - `news_search`：复用百度/360 爬虫，默认只返回搜索结果，`ingest=true` 时执行搜索、抓取、入库与回查；
-- `subscription_search`：订阅增量检索；百度/360 搜索抓取入库后，按已推送文档 ID 排除旧资料，单次最多返回 3 条增量结果；
-- `cs_faq`：历史实验骨架，仅检索 `customer_service`、`faq`、`product_faq` 分类文档；根据指导老师的新业务口径，不再作为核心验收 Skill，FAQ 语料不再属于本期必做数据。
+- `subscription_search`：订阅增量“证据采集器”；复用 `search_and_ingest` 执行检索/抓取入库/回查，按 `exclude_document_ids` 排除已成功推送文档，按 `lookback_days`（默认 7 天）过滤可确认发布时间且未过期的资料，单次最多返回 3 条增量结果；它不负责调度、摘要生成或发送，不降级到本地旧知识库或固定站点；返回 `count=0` 时订阅工作流以 `NO_CHANGE` 结束；
+- `subscription_manage 1.1.0`：`data_scope=self`、权限 `subscription:manage`，支持 `list/get/create/update/set_enabled/disable`；入参不接收 Webhook/密钥，`create` 只能复制当前用户既有订阅的加密投递配置（无可用目标返回 `NEED_DELIVERY_TARGET`），`request_key` 幂等，写动作默认 `confirm=false` 只返回预览，`confirm=true` 才落库；不允许修改投递目标；
+- `notification_push 1.1.0`：`data_scope=self`、权限 `notification:push`，支持 `send_test/retry_delivery/get_delivery`；`send_test` 只发固定模板并带 60 秒冷却与 `request_key` 幂等，`retry_delivery` 仅对 `FAILED` 且所属运行 `DELIVERY_FAILED` 的投递生效，复用 `claim_delivery` CAS 防止并发重复发送；入参不接收 Webhook/文本/接收人。
+
+历史实验骨架 `cs_faq` 的适配器、manifest、测试与开发库记录已于 2026-12-20 删除。权限按角色授予：`USER` 拥有 `news:search`、`subscription:manage`、`notification:push`；`SERVICE`（MCP 调用）仅有 `news:search`；`ADMIN` 放行全部权限。`data_scope=self` 的 Skill 无法在无用户身份时调用（40302）。
 
 `/api/v1/skills` 提供列表、详情、注册、启停、版本列表、版本回滚、调用与审计。USER 可查看和调用启用项，ADMIN 才能注册、启停、切换版本和查看调用记录。每次执行校验输入输出 JSON Schema，记录版本、用户、trace_id、耗时与 OK/ERROR/TIMEOUT 状态；重启加载内置清单不会重新启用管理员已停用的 Skill。
 
-新增 Skill 只需部署适配器并增加 manifest，不需要修改 Agent 核心。MCP 使用通用 `skill_list`、`skill_invoke` 暴露同一 Registry，而不是为每个版本重复写 MCP 注册代码。当前 REST/MCP 已可独立调用 Skill，但聊天尚未接入完整 Agent 多步工具循环。
+新增 Skill 只需在 `app/skills/packages/<skill_id>/` 增加 `SKILL.md` 与 `manifest.json` 并部署适配器，不需要修改 Agent 核心。MCP 使用通用 `skill_list`、`skill_invoke` 暴露同一 Registry，其中 `skill_list` 只返回 `data_scope != "self"` 且权限被 `SERVICE` 覆盖的 Skill（当前为 `news_search`、`subscription_search`）；`skill_invoke` 以 `SERVICE` 身份执行，调用 `subscription_manage`/`notification_push` 返回 40302。REST 可独立调用全部 4 个 Skill，聊天页“智能体模式”通过 P2 Agent Runtime 调用这些 Skill（默认关闭，关闭时仍走原 SSE）。
 
 ## 商业资讯工作流（2026-12-19）
 
@@ -250,7 +253,15 @@ Content-Type: application/json
 
 返回统一的 `data` 中包含 `run_id`、`workflow_version`、`status`、`state`、`trace_id` 和时间字段；`state` 保存每个节点的状态/输出，以及最终 `answer`、`citations`、`usage`、`errors`。`state.nodes.memory` 另外记录加载/采用的历史条数、实际检索词、相关性分数与原因。使用 `GET /api/v1/workflow-runs/{run_id}` 查看单次运行，`GET /api/v1/workflow-runs?conversation_id=<id>` 查看当前用户关联记录。
 
-该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`。传入本人 ACTIVE 会话时，成功运行（包括无证据固定回答）会把本轮 user/assistant 消息写入既有会话，并在 `state.conversation_messages` 返回消息 ID；不传 `conversation_id` 时保持无状态，不自动创建会话。失败或等待人工不写半截问答；归档会话返回 409，他人会话返回 404。用户已于 2026-12-19 确认真实百度/360 + Ollama 在线端到端验收通过。完整 Agent 工具循环尚未实现；订阅摘要推送后端 MVP 已完成，见下一节；竞品/渠道分析当前仅保留设计，不再列为当前必要交付。
+该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`。传入本人 ACTIVE 会话时，成功运行（包括无证据固定回答）会把本轮 user/assistant 消息写入既有会话，并在 `state.conversation_messages` 返回消息 ID；不传 `conversation_id` 时保持无状态，不自动创建会话。失败或等待人工不写半截问答；归档会话返回 409，他人会话返回 404。用户已于 2026-12-19 确认真实百度/360 + Ollama 在线端到端验收通过。P2 Agent 多步工具循环已实现（见下一节）；订阅摘要推送后端 MVP 已完成；竞品/渠道分析当前仅保留设计，不再列为当前必要交付。
+
+### Agent 智能体模式（P2，2026-12-20）
+
+- 接口：`POST /api/v1/agent/run`（同步返回完整运行记录）、`GET /api/v1/agent-runs/{run_id}`、`GET /api/v1/agent-runs?conversation_id=&limit=`；新增 `agent_runs` 表持久化 `status/intent/state/trace_id`。
+- 路由：`app/agent/intent.py` 规则路由 `SUBSCRIPTION / UNSUPPORTED / NEWS`；`NEWS` 委托 `business_news`（不重复写会话消息），`UNSUPPORTED` 固定说明不调用模型，`SUBSCRIPTION` 进入最多 6 轮工具循环（`subscription_manage`、`notification_push`、`news_search`、`subscription_search`，其中 `news_search` 强制 `ingest=false`）。
+- 护栏：整体 120 秒超时；坏 JSON 重试 1 次后降级；重复 `(tool,args)` 记 `DUPLICATE_CALL` 不执行；工具异常/超时作为观察反馈模型；敏感参数键拒绝；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户下一条消息确认后以 `confirm=true` 重放同一 `tool+arguments`，取消/新要求清空 pending；`SUCCEEDED / WAITING_CONFIRMATION / MAX_ROUNDS` 写入会话消息并记录 `tool_calls` 摘要，`FAILED` 不写半截消息。
+- 前端：聊天输入区新增默认关闭的“智能体模式”开关，展示步骤时间线、待确认卡片（确认执行/取消）与最终回答/引用；关闭时保持原 `/chat/stream` SSE 行为。
+- 验证：`tests/test_agent_runtime.py` 12 项全离线用例通过；后端全量 **158 passed**；`compileall` 与 `npm run build` 通过。未做真实 Ollama 智能体对话与浏览器端到端验收。
 
 ## 订阅摘要推送与飞书投递（后端 MVP，2026-12-19）
 
@@ -260,8 +271,10 @@ Content-Type: application/json
 - `app/services/subscriptions.py`：调度时间计算、执行、投递、游标推进、中断恢复；
 - `app/scheduler.py`：FastAPI lifespan 启动的模块级 APScheduler，每 `SCHEDULER_POLL_SECONDS`（默认 15 秒）按 `next_run_at` 扫描到期订阅；
 - `app/services/notifications.py`：飞书 Webhook 校验、签名、纯文本发送；`app/services/secret_box.py`：Fernet 加密与解密；
-- `app/skills/subscription_search.py` 与 `app/skills/manifests/subscription_search.json`、`app/workflows/definitions/subscription_digest.json`；
-- `app/db/models.py`：`subscriptions`、`subscription_runs`、`deliveries` 三张表；`tests/test_subscriptions.py` 为订阅专项测试。
+- `app/skills/subscription_search.py` 与 `app/skills/packages/subscription_search/{SKILL.md,manifest.json}`、`app/workflows/definitions/subscription_digest.json`；
+- `app/db/models.py`：`subscriptions`（含 `request_key` 与 `(user_id, request_key)` 唯一索引）、`subscription_runs`（含 `active_key` 活动运行唯一占坑列与唯一索引）、`deliveries` 三张表；`app/db/migrations.py` 在 `init_db()` 中幂等补齐 `active_key`、`subscriptions.request_key` 列与对应唯一索引；`tests/test_subscriptions.py` 为订阅专项测试，`tests/test_subscription_skills.py` 覆盖两个 P1 Skill。
+- 并发与幂等（2026-12-20）：`execute_subscription` 为 `RUNNING` 运行写入 `active_key=str(subscription_id)`，终态/中断恢复清空，唯一索引兜底并发手动/定时执行（冲突返回 409/40902）；`deliver_delivery` 发送前调用 `claim_delivery` 原子 CAS（`PENDING/FAILED → SENDING` 且 `attempt_count+1`），并发重试只发送一次（另一请求返回 409/40903）；`subscription_manage create` 使用 `subscriptions.request_key` 幂等；`SENDING` 阶段崩溃无法确认送达，仍不能承诺 exactly-once。
+- P1 Skill 发送路径（2026-12-20）：`send_test` 创建 `trigger_type=TEST` 的合成运行与固定模板 `Delivery`（`idempotency_key=subscription-test:<subscription_id>:<request_key>`），同 `request_key` 返回既有记录且不重发，同订阅 60 秒冷却返回 `RATE_LIMITED`；`retry_delivery` 复用 `claim_delivery`/`deliver_delivery`（测试投递走 `deliver_test_delivery`）且不重新执行工作流；REST 运行列表中过滤 `TEST` 运行；其它唯一约束与状态不变。
 
 配置示例见 `.env.example`：
 
@@ -272,7 +285,7 @@ DELIVERY_ENCRYPTION_KEY=
 DELIVERY_TIMEOUT_SECONDS=20
 ```
 
-当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`；真实飞书投递、真实 15 秒调度与重启恢复、`subscription_manage` 与 `notification_push` Skill 尚未完成；前端订阅页已实现。`DELIVERY_ENCRYPTION_KEY` 为空时由 `JWT_SECRET` 派生，修改 JWT 密钥会导致已有 Webhook 密文失效，正式环境应显式配置并备份。调度器只允许单后端实例运行；当前没有数据库级执行租约、投递级互斥锁或自动退避重试，API 并发执行可能重复分析，并发重试可能重复发送；`SENDING` 阶段进程崩溃后只能人工核对再重试，不能承诺 exactly-once。完整验收步骤与风险见 `../docs/handoff.md` 第 14、15 节。
+当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行、重启恢复与失败只重投的脱敏证据仍需按交接文档归档；`subscription_manage` 与 `notification_push` Skill 已实现并可由 USER 经 REST 调用，也已通过 P2 Agent 智能体模式接入对话；前端订阅页已实现。`DELIVERY_ENCRYPTION_KEY` 为空时由 `JWT_SECRET` 派生，修改 JWT 密钥会导致已有 Webhook 密文失效，正式环境应显式配置并备份。调度器只允许单后端实例运行；单进程内已由 `subscription_runs.active_key` 唯一索引防止并发重复分析、由 `claim_delivery` CAS 防止并发重复发送；仍无跨进程租约/分布式锁与自动退避重试，`SENDING` 阶段进程崩溃后只能人工核对再重试，不能承诺 exactly-once。完整验收步骤与风险见 `../docs/handoff.md` 第 14、15、18、19 节。
 
 ## 运行测试
 
@@ -280,7 +293,7 @@ DELIVERY_TIMEOUT_SECONDS=20
 pytest -q
 ```
 
-当前后端 131 项测试通过（2026-12-20），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递与中断恢复。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 8 项使用离线搜索/模型/通知替身，不代表真实飞书或调度在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
+当前后端 160 项测试通过（2026-12-20），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、Skill 包 `SKILL.md` 布局与 frontmatter/manifest 一致性校验、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递、并发手动执行/并发投递重试/`claim_delivery` 语义、`active_key` 唯一约束与中断恢复；P1 专项 12 项覆盖订阅/推送 Skill 的本人隔离、掩码、`NEED_DELIVERY_TARGET`、`request_key` 幂等、`confirm` 门、60 秒冷却、失败重试与并发只发一次、MCP 过滤与 REST 调用；P2 专项 12 项覆盖规则路由、NEWS 委托不重复落库、多步预览/确认/取消、模型自填 confirm 被改写、重复调用去重、坏 JSON 重试与降级、6 轮上限、工具超时反馈、运行记录用户隔离、越权/归档会话拒绝与 ADMIN 读取。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 12 项、P1 与 P2 专项均使用离线搜索/模型/通知替身，不代表真实飞书、调度或 Ollama 智能体在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
 
 ## 外部服务（计划配置）
 

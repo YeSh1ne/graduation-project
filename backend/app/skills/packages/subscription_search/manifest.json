@@ -1,9 +1,9 @@
 {
   "skill_id": "subscription_search",
   "name": "订阅增量资讯搜索",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "通过百度、360 爬虫搜索并抓取商业资讯，排除已成功推送的文档后返回增量证据。",
-  "entry": "app.skills.subscription_search:run",
+  "entry": "app.skills.packages.subscription_search.scripts.adapter:run",
   "input_schema": {
     "type": "object",
     "properties": {

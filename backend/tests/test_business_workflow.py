@@ -126,7 +126,7 @@ def test_business_news_workflow_ingests_answers_and_links_audit(monkeypatch, use
         captured["max_pages"] = max_pages
         return _outcome()
 
-    monkeypatch.setattr("app.skills.news_search.search_and_ingest", fake_ingest)
+    monkeypatch.setattr("app.skills.packages.news_search.scripts.adapter.search_and_ingest", fake_ingest)
     _mock_llm(monkeypatch)
 
     result = run_workflow(
@@ -157,7 +157,7 @@ def test_business_news_workflow_ingests_answers_and_links_audit(monkeypatch, use
 
 def test_business_news_without_evidence_skips_llm(monkeypatch, user) -> None:
     monkeypatch.setattr(
-        "app.skills.news_search.search_and_ingest",
+        "app.skills.packages.news_search.scripts.adapter.search_and_ingest",
         lambda *args, **kwargs: _outcome(False),
     )
     monkeypatch.setattr(
@@ -270,7 +270,7 @@ def test_related_follow_up_uses_history_and_persists_turn(
         captured["messages"] = messages
         return LLMCompletion(content="这是追问回答。[1]", prompt_tokens=30, completion_tokens=9)
 
-    monkeypatch.setattr("app.skills.news_search.search_and_ingest", fake_ingest)
+    monkeypatch.setattr("app.skills.packages.news_search.scripts.adapter.search_and_ingest", fake_ingest)
     monkeypatch.setattr(LLMGateway, "complete_chat", fake_llm)
 
     result = run_workflow(
@@ -337,7 +337,7 @@ def test_unrelated_new_question_does_not_reuse_history(
         captured["messages"] = messages
         return LLMCompletion(content="这是百度的新回答。[1]")
 
-    monkeypatch.setattr("app.skills.news_search.search_and_ingest", fake_ingest)
+    monkeypatch.setattr("app.skills.packages.news_search.scripts.adapter.search_and_ingest", fake_ingest)
     monkeypatch.setattr(LLMGateway, "complete_chat", fake_llm)
 
     result = run_workflow(
@@ -365,7 +365,7 @@ def test_memory_loads_only_latest_six_messages_in_order(monkeypatch, user) -> No
         previous.extend([("user", f"问题{index}"), ("assistant", f"回答{index}")])
     conversation_id = _conversation(user.id, previous)
     monkeypatch.setattr(
-        "app.skills.news_search.search_and_ingest",
+        "app.skills.packages.news_search.scripts.adapter.search_and_ingest",
         lambda *args, **kwargs: _outcome(False),
     )
 
@@ -421,7 +421,7 @@ def test_workflow_rejects_archived_and_other_users_conversations(user) -> None:
 
 def test_workflow_rest_run_and_run_history(monkeypatch) -> None:
     monkeypatch.setattr(
-        "app.skills.news_search.search_and_ingest",
+        "app.skills.packages.news_search.scripts.adapter.search_and_ingest",
         lambda *args, **kwargs: _outcome(),
     )
     _mock_llm(monkeypatch)

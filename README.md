@@ -84,11 +84,13 @@ FastAPI + Uvicorn 可以直接在 Windows 上运行，不需要 Linux 或 WSL2�
 - 知识库只保留搜索入库资料，不再保留中国新闻网/钛媒体的固定来源种子批次（历史采集器仍保留作论文复现与站点适配参考，不参与当前知识库）；百度与 360 爬虫均已实现。默认 `baidu,so360` 不需要搜索 Key，百度结果链接会解析为原网页 URL，百度失败或无结果时继续尝试 360；2026-12-19 真实百度搜索已返回 3 条结果。百度是实验性 HTML 适配，robots 禁止通用爬虫，且页面结构、验证码和访问控制可能变化，因此不保证持续可用，不绕过风控。
 - 平台适配与抓取实测（2026-12-18）：淘宝/天猫结果可带摘要并进入摘要兜底入库；京东移动商品页用本机 Edge 无头浏览器渲染后可取得约 760 字商品正文并入库，但京东桌面页会跳频控页、淘宝/天猫商品页会跳登录页，普通 HTTP 抓取仍只得到 JS 壳或提示页；京东结果还会随 360 返回波动；拼多多在 360 公开索引中几乎没有商品详情页，结果通常为 0。平台页筛选和浏览器回退不绕过登录、验证码或平台风控；要稳定获取价格、SKU、库存等结构化数据，需要后续接入官方开放平台/联盟 API。
 
-### Skill Registry（2026-12-19）
+### Skill Registry（2026-12-20 更新）
 
-- 已实现 manifest 注册、版本切换/回滚、启停、权限、JSON Schema 输入输出校验、超时和 `tool_calls` 审计；代码已有 `news_search`、`subscription_search` 和历史实验骨架 `cs_faq`。
-- REST 路径为 `/api/v1/skills`，管理操作需要 ADMIN；MCP 通过 `skill_list`、`skill_invoke` 动态发现和调用已启用 Skill。
-- 当前尚未接入完整 Agent 工具循环。新核心规划为 `news_search`、`competitor_search`、`channel_search`，分析报告由竞品/渠道工作流完成；传统 FAQ、订单、工单不再作为本期必做内容。
+- 已实现 manifest 注册、版本切换/回滚、启停、按角色授权、JSON Schema 输入输出校验、超时和 `tool_calls` 审计；当前内置 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.1.0`、`notification_push 1.1.0`。历史实验骨架 `cs_faq` 的适配器、manifest 与开发库记录已删除。
+- Skill 已按主流 Agent Skills 的包结构组织在 `backend/app/skills/packages/<skill_id>/`：`SKILL.md`（YAML frontmatter 含 `name`、`description`，正文为使用说明）作为入口文档，同目录 `manifest.json` 保留本系统可执行契约（入口函数、输入输出 Schema、权限、超时），`scripts/adapter.py` 是该 Skill 专属的 Python 适配器；Registry 启动时校验目录名、`SKILL.md` frontmatter 与 manifest 一致、入口位于本包 `scripts/`，并把 `SKILL.md` 正文作为 `instructions` 注入 Agent 工具说明。
+- 权限按角色授予：`USER` 拥有 `news:search`、`subscription:manage`、`notification:push`；`SERVICE`（MCP 调用）仅有 `news:search`；`ADMIN` 放行全部权限。`subscription_manage` 与 `notification_push` 均为 `data_scope=self`、`confirm` 确认门、只操作本人订阅与投递记录，入参不接收 Webhook/密钥；`subscriptions.request_key` 保证创建幂等，测试消息 60 秒冷却且复用 `claim_delivery` CAS。
+- REST 路径为 `/api/v1/skills`，管理操作需要 ADMIN；MCP 通过 `skill_list`、`skill_invoke` 动态发现和调用已启用 Skill，其中 `skill_list` 只返回非 `self` 且 `SERVICE` 有权限的 Skill，因此不暴露订阅管理与消息推送。
+- 当前已接入 P2 Agent 多步工具循环（`POST /api/v1/agent/run`、`GET /api/v1/agent-runs*`、`agent_runs` 表）；规则意图路由将资讯委托 `business_news`、订阅/推送进入最多 6 轮工具循环，写操作强制首次 `confirm=false` 预览，用户确认后重放；前端聊天页新增默认关闭的“智能体模式”开关，关闭时仍走原 SSE。新核心规划为 `news_search`、`competitor_search`、`channel_search`，分析报告由竞品/渠道工作流完成；传统 FAQ、订单、工单不再作为本期必做内容。
 
 ### 商业资讯工作流（2026-12-19）
 
@@ -100,7 +102,7 @@ FastAPI + Uvicorn 可以直接在 Windows 上运行，不需要 Linux 或 WSL2�
 ### 商业订阅与飞书投递（后端 MVP，2026-12-19）
 
 - 已实现订阅创建/修改/停用、interval/cron 时区调度、立即执行、运行记录、失败投递重试、15 秒数据库轮询和飞书自定义机器人投递；投递配置用 Fernet 加密保存并只返回掩码。
-- 当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`，调度器只允许单后端实例运行；真实飞书投递、真实 15 秒调度与重启恢复尚未验收，`subscription_manage`/`notification_push` Skill 尚未实现；前端订阅页已实现，可从侧栏“订阅推送”进入，完成创建/编辑/启停/立即执行和记录查看。接口与字段见 [docs/api.md](docs/api.md) 第 2.7 节，验收步骤和已知风险见 [docs/handoff.md](docs/handoff.md) 第 14、15 节。
+- 当前仅支持 `topic_type=NEWS`、`delivery_channel=feishu`，调度器只允许单后端实例运行；用户已口头确认完成真实飞书/调度验收，但脱敏运行证据（尤其 `SCHEDULED` 运行与重启恢复）仍需按 `docs/handoff.md` 第 16.2.2 节归档；前端订阅页已实现，可从侧栏“订阅推送”进入，完成创建/编辑/启停/立即执行和记录查看。`subscription_manage` / `notification_push` Skill 已于 2026-12-20 实现（REST 调用、确认门与权限边界见 `docs/api.md` 第 2.5 节），并经 P2 Agent 智能体模式接入对话（`/api/v1/agent/run`，第 2.8 节）。接口与字段见 [docs/api.md](docs/api.md) 第 2.7 节，验收步骤和已知风险见 [docs/handoff.md](docs/handoff.md) 第 14、15、19、20 节。
 
 前端已实现最小登录/注册、聊天页面和订阅推送页面。登录后可点击侧栏“订阅推送”创建/编辑/启停订阅、立即执行、查看运行与投递记录，并重试失败投递。后端保持运行时，另开一个终端：
 
@@ -118,6 +120,6 @@ npm run dev
 
 ## 下一步
 
-1. 12 月关卡进展：数据源已改为通用搜索按需入库，知识库可检索（2026-12-20：35 篇搜索入库文档、85 个切片；固定来源种子文档已移除）；论文目录初稿与 48 条参考文献工作稿已完成并逐条核验（见 `docs/thesis-outline.md`、`docs/references.md`、`docs/reference-verification.md`）；评测集尚未建立。
+1. 12 月关卡进展：数据源已改为通用搜索按需入库，知识库可检索（2026-12-20：清理种子后为 35 篇 / 85 切片，随真实对话检索与测试运行已自然增长至 49 篇 / 137 切片，以实际查询为准；固定来源种子文档已移除）；论文目录初稿与 48 条参考文献工作稿已完成并逐条核验（见 `docs/thesis-outline.md`、`docs/references.md`、`docs/reference-verification.md`）；评测集尚未建立。
 2. 第一版 RAG 垂直切片已在 SQLite + 本地 Chroma + Ollama 上跑通，JWT、会话接口和最小登录聊天页已完成；已增加“本地知识库未命中 → 百度/360 通用搜索 → 固定站点（中国新闻网/钛媒体）降级查找并入库”的兜底；后续补端到端异常处理、评测集与更完整的会话管理。
-3. 后端 131 项测试通过（含订阅专项 8 项、固定站点降级与知识库种子移除用例），语法检查和前端生产构建通过（12-19 记录）；Skill Registry、商业资讯工作流 `1.1.0`、订阅摘要推送后端 MVP 和订阅前端页均已完成验证。下一阶段：先完成订阅的真实飞书投递与真实调度/重启验收 → `subscription_manage`/`notification_push` Skill 与 Agent 多步工具循环 → 评测与额度/Redis。竞品/渠道分析当前仅保留设计，按指导老师最新口径不再作为当前必要交付；不得把设计写成已实现成果。
+3. 后端 160 项测试通过（含 Agent Runtime 专项 12 项、Skill 包规范测试 2 项、P1 订阅/推送 Skill 12 项、订阅专项 12 项、工作流专项 12 项、固定站点降级、知识库种子移除与并发/幂等用例），`compileall` 与前端 `npm run build` 通过；Skill Registry（`packages/<skill_id>/SKILL.md + manifest.json`）、`subscription_manage 1.0.0`、`notification_push 1.0.0`、商业资讯工作流 `1.1.0`、订阅摘要推送后端 MVP、订阅前端页与 P2 智能体模式（规则路由、最多 6 轮工具循环、写操作确认门、`agent_runs`）均已完成离线验证；`cs_faq` 已删除。订阅已加入 `active_key` 运行占坑、`claim_delivery` 投递 CAS 与 `request_key` 创建幂等。下一阶段：本机重启后端后做一次真实 Ollama 智能体对话/浏览器端到端冒烟，并补归档真实飞书/SCHEDULED 调度/重启恢复脱敏证据 → P3 评测集与 Token 账本/Redis/MySQL。竞品/渠道分析当前仅保留设计，按指导老师最新口径不再作为当前必要交付；不得把设计写成已实现成果。

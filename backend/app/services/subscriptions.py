@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -26,6 +27,9 @@ from app.workflows.engine import run_workflow
 
 _INTERVAL = re.compile(r"^(\d+)([smhd]?)$")
 _INTERVAL_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+TEST_TRIGGER = "TEST"
+MAX_DELIVERY_ATTEMPTS = 10
+_TEST_RATE_WINDOW_SECONDS = 60
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -96,6 +100,23 @@ def normalize_delivery(channel: str, config: dict[str, Any]) -> tuple[str, str]:
     if len(secret) > 256:
         raise ValueError("飞书签名密钥过长")
     return encrypt_config({"webhook": webhook, "secret": secret}), mask_webhook(webhook)
+
+
+def normalize_subscription_fields(
+    name: str, query: str, lookback_days: int | None = 7
+) -> tuple[str, str, int]:
+    """校验并归一订阅名称、主题与资料时效天数（REST 与 Skill 共用）。"""
+    title = str(name).strip()
+    topic = " ".join(str(query).split())
+    if not 1 <= len(title) <= 128 or not 2 <= len(topic) <= 500:
+        raise ValueError("名称或订阅主题长度无效")
+    try:
+        lookback = int(7 if lookback_days is None else lookback_days)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("资料时效天数无效") from exc
+    if not 1 <= lookback <= 365:
+        raise ValueError("资料时效天数必须在 1 到 365 天之间")
+    return title, topic, lookback
 
 
 def create_subscription(
@@ -229,6 +250,7 @@ def _seen_document_ids(db: Session, subscription_id: int) -> list[int]:
         select(SubscriptionRun)
         .where(
             SubscriptionRun.subscription_id == subscription_id,
+            SubscriptionRun.trigger_type != TEST_TRIGGER,
             SubscriptionRun.status.in_(["SUCCEEDED", "NO_CHANGE"]),
         )
         .order_by(SubscriptionRun.id.desc())
@@ -280,30 +302,24 @@ def execute_subscription(
         active = db.scalar(
             select(SubscriptionRun).where(
                 SubscriptionRun.subscription_id == subscription.id,
+                SubscriptionRun.trigger_type != TEST_TRIGGER,
                 SubscriptionRun.status == "RUNNING",
             )
         )
         failed_delivery = db.scalar(
             select(SubscriptionRun).where(
                 SubscriptionRun.subscription_id == subscription.id,
+                SubscriptionRun.trigger_type != TEST_TRIGGER,
                 SubscriptionRun.status == "DELIVERY_FAILED",
             )
         )
+        if active is not None:
+            raise AppError(409, 40902, "订阅已有运行中的任务")
+        if failed_delivery is not None:
+            raise AppError(409, 40902, "存在投递失败的摘要，请先重试投递")
         planned_at = scheduled_at or (
             subscription.next_run_at if trigger_type == "SCHEDULED" else None
         )
-        if trigger_type == "SCHEDULED":
-            subscription.next_run_at = compute_next_run(
-                subscription.schedule_type,
-                subscription.schedule_expr,
-                subscription.timezone,
-            )
-        if active is not None:
-            db.commit()
-            raise AppError(409, 40902, "订阅已有运行中的任务")
-        if failed_delivery is not None:
-            db.commit()
-            raise AppError(409, 40902, "存在投递失败的摘要，请先重试投递")
         owner_id = subscription.user_id
         query = subscription.query_config["query"]
         lookback_days = subscription_lookback_days(subscription)
@@ -313,10 +329,22 @@ def execute_subscription(
             scheduled_at=planned_at or utcnow(),
             trigger_type=trigger_type,
             status="RUNNING",
+            # 活动运行唯一占坑：终态清空；唯一索引兜底并发手动/定时执行。
+            active_key=str(subscription.id),
             cursor_json={"seen_document_ids": seen_ids, "document_ids": []},
         )
         db.add(run)
-        db.commit()
+        if trigger_type == "SCHEDULED":
+            subscription.next_run_at = compute_next_run(
+                subscription.schedule_type,
+                subscription.schedule_expr,
+                subscription.timezone,
+            )
+        try:
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise AppError(409, 40902, "订阅已有运行中的任务或该时段已执行") from exc
         db.refresh(run)
         subscription_run_id = run.id
 
@@ -340,6 +368,7 @@ def execute_subscription(
             run.workflow_run_id = result["run_id"]
         if result.get("status") != "SUCCEEDED":
             run.status = "FAILED"
+            run.active_key = None
             run.error = str(result.get("state", {}).get("errors", "摘要生成失败"))[:2000]
             run.finished_at = utcnow()
             db.commit()
@@ -354,6 +383,7 @@ def execute_subscription(
         }
         if not skill_result.get("count"):
             run.status = "NO_CHANGE"
+            run.active_key = None
             run.finished_at = utcnow()
             db.commit()
             return run_dict(db, run)
@@ -380,6 +410,33 @@ def execute_subscription(
     return deliver_delivery(delivery_id)
 
 
+def claim_delivery(delivery_id: int, *, now: datetime | None = None) -> str:
+    """原子抢占投递发送权（CAS：仅 PENDING/FAILED 可进入 SENDING）。
+
+    返回值：``CLAIMED``（抢占成功，attempt_count 已 +1）、``SUCCEEDED``
+    （已成功投递，不应重发）、``SENDING``（另一请求正在发送）、
+    ``FAILED``/``PENDING``（状态竞争窗口，调用方稍后重试）或 ``NOT_FOUND``。
+    """
+    with SessionLocal() as db:
+        result = db.execute(
+            update(Delivery)
+            .where(
+                Delivery.id == delivery_id,
+                Delivery.status.in_(["PENDING", "FAILED"]),
+            )
+            .values(
+                status="SENDING",
+                attempt_count=Delivery.attempt_count + 1,
+                updated_at=now or utcnow(),
+            )
+        )
+        db.commit()
+        if result.rowcount == 1:
+            return "CLAIMED"
+        status = db.scalar(select(Delivery.status).where(Delivery.id == delivery_id))
+        return status or "NOT_FOUND"
+
+
 def deliver_delivery(delivery_id: int, *, user_id: int | None = None) -> dict[str, Any]:
     """投递已保存报告；成功后才推进已推送文档游标。"""
     with SessionLocal() as db:
@@ -396,20 +453,127 @@ def deliver_delivery(delivery_id: int, *, user_id: int | None = None) -> dict[st
             return run_dict(db, run)
         if run.status == "SUCCEEDED":
             raise AppError(409, 40903, "该订阅运行已经完成")
+        subscription_id = subscription.id
+        subscription_run_id = run.id
+
+    claim = claim_delivery(delivery_id)
+    if claim == "NOT_FOUND":
+        raise AppError(404, 40410, "投递记录不存在")
+    if claim == "SUCCEEDED":
+        with SessionLocal() as db:
+            run = db.get(SubscriptionRun, subscription_run_id)
+            return run_dict(db, run)
+    if claim == "SENDING":
+        raise AppError(409, 40903, "投递正在发送中")
+    if claim != "CLAIMED":
+        raise AppError(409, 40903, "投递状态正在变化，请稍后重试")
+
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        subscription = db.get(Subscription, subscription_id)
+        run = db.get(SubscriptionRun, subscription_run_id)
+        if delivery is None or subscription is None or run is None:
+            raise AppError(404, 40410, "投递记录不存在")
         try:
             config = decrypt_config(subscription.delivery_config_ciphertext)
         except Exception:
             delivery.status = "FAILED"
-            delivery.attempt_count += 1
+            delivery.response_summary = "投递配置无法解密，请更新订阅投递配置"
+            run.status = "DELIVERY_FAILED"
+            run.active_key = None
+            run.error = delivery.response_summary
+            run.finished_at = utcnow()
+            db.commit()
+            return run_dict(db, run)
+        report = delivery.payload_json["text"]
+
+    try:
+        response = send_feishu(
+            config["webhook"], report, secret=config.get("secret", "")
+        )
+    except (NotificationError, ValueError) as exc:
+        error = str(exc)[:500]
+        with SessionLocal() as db:
+            delivery = db.get(Delivery, delivery_id)
+            run = db.get(SubscriptionRun, delivery.subscription_run_id)
+            delivery.status = "FAILED"
+            delivery.response_summary = error
+            run.status = "DELIVERY_FAILED"
+            run.active_key = None
+            run.error = error
+            run.finished_at = utcnow()
+            db.commit()
+            return run_dict(db, run)
+
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        run = db.get(SubscriptionRun, delivery.subscription_run_id)
+        subscription = db.get(Subscription, delivery.subscription_id)
+        previous = [int(item) for item in run.cursor_json.get("seen_document_ids", [])]
+        candidates = [int(item) for item in run.cursor_json.get("document_ids", [])]
+        merged = _merge_ids(previous, candidates)
+        delivery.status = "SUCCEEDED"
+        delivery.response_summary = response
+        delivery.delivered_at = utcnow()
+        run.status = "SUCCEEDED"
+        run.active_key = None
+        run.error = None
+        run.finished_at = utcnow()
+        run.cursor_json = {
+            "seen_document_ids": merged,
+            "document_ids": candidates,
+        }
+        subscription.last_success_at = utcnow()
+        db.commit()
+        return run_dict(db, run)
+
+
+def _test_message_text(subscription: Subscription) -> str:
+    return (
+        f"【订阅测试】{subscription.name}\n"
+        f"发送时间：{_iso(utcnow())}\n"
+        "这是一条连通性测试消息，不含分析内容。"
+    )
+
+
+def deliver_test_delivery(delivery_id: int) -> dict[str, Any] | None:
+    """发送一条测试投递（trigger_type=TEST 的合成运行，不影响订阅游标）。"""
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        if delivery is None:
+            raise AppError(404, 40410, "投递记录不存在")
+        run = db.get(SubscriptionRun, delivery.subscription_run_id)
+        subscription = db.get(Subscription, delivery.subscription_id)
+        if (
+            run is None
+            or subscription is None
+            or run.trigger_type != TEST_TRIGGER
+        ):
+            raise AppError(404, 40410, "投递记录不存在")
+
+    claim = claim_delivery(delivery_id)
+    if claim == "SUCCEEDED":
+        with SessionLocal() as db:
+            return delivery_dict(db.get(Delivery, delivery_id))
+    if claim == "SENDING":
+        raise AppError(409, 40903, "投递正在发送中")
+    if claim != "CLAIMED":
+        raise AppError(409, 40903, "投递状态正在变化，请稍后重试")
+
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        subscription = db.get(Subscription, delivery.subscription_id)
+        run = db.get(SubscriptionRun, delivery.subscription_run_id)
+        try:
+            config = decrypt_config(subscription.delivery_config_ciphertext)
+        except Exception:
+            delivery.status = "FAILED"
             delivery.response_summary = "投递配置无法解密，请更新订阅投递配置"
             run.status = "DELIVERY_FAILED"
             run.error = delivery.response_summary
             run.finished_at = utcnow()
             db.commit()
-            return run_dict(db, run)
-        delivery.status = "SENDING"
-        delivery.attempt_count += 1
-        db.commit()
+            return delivery_dict(delivery)
         report = delivery.payload_json["text"]
 
     try:
@@ -427,28 +591,90 @@ def deliver_delivery(delivery_id: int, *, user_id: int | None = None) -> dict[st
             run.error = error
             run.finished_at = utcnow()
             db.commit()
-            return run_dict(db, run)
+            return delivery_dict(delivery)
 
     with SessionLocal() as db:
         delivery = db.get(Delivery, delivery_id)
         run = db.get(SubscriptionRun, delivery.subscription_run_id)
-        subscription = db.get(Subscription, delivery.subscription_id)
-        previous = [int(item) for item in run.cursor_json.get("seen_document_ids", [])]
-        candidates = [int(item) for item in run.cursor_json.get("document_ids", [])]
-        merged = _merge_ids(previous, candidates)
         delivery.status = "SUCCEEDED"
         delivery.response_summary = response
         delivery.delivered_at = utcnow()
         run.status = "SUCCEEDED"
         run.error = None
         run.finished_at = utcnow()
-        run.cursor_json = {
-            "seen_document_ids": merged,
-            "document_ids": candidates,
-        }
-        subscription.last_success_at = utcnow()
         db.commit()
-        return run_dict(db, run)
+        return delivery_dict(delivery)
+
+
+def send_test_message(
+    subscription_id: int, *, user_id: int, request_key: str
+) -> dict[str, Any]:
+    """创建并发送固定模板测试消息；同 request_key 幂等、同订阅 60 秒冷却。"""
+    key = f"subscription-test:{subscription_id}:{request_key}"
+    with SessionLocal() as db:
+        subscription = db.get(Subscription, subscription_id)
+        if subscription is None or subscription.user_id != user_id:
+            return {"status": "NOT_FOUND", "message": "订阅不存在", "delivery": None}
+        existing = db.scalar(select(Delivery).where(Delivery.idempotency_key == key))
+        if existing is not None:
+            return {
+                "status": "OK",
+                "message": "已存在相同 request_key 的测试投递，未重复发送",
+                "delivery": delivery_dict(existing),
+            }
+        cutoff = utcnow() - timedelta(seconds=_TEST_RATE_WINDOW_SECONDS)
+        recent = db.scalar(
+            select(Delivery.id)
+            .where(
+                Delivery.subscription_id == subscription.id,
+                Delivery.idempotency_key.like(f"subscription-test:{subscription.id}:%"),
+                Delivery.created_at >= cutoff,
+            )
+            .limit(1)
+        )
+        if recent is not None:
+            return {
+                "status": "RATE_LIMITED",
+                "message": "同一订阅 60 秒内只能发送一次测试消息，请稍后再试",
+                "delivery": None,
+            }
+        template = _test_message_text(subscription)
+        run = SubscriptionRun(
+            subscription_id=subscription.id,
+            scheduled_at=utcnow(),
+            trigger_type=TEST_TRIGGER,
+            status="RUNNING",
+            cursor_json={"seen_document_ids": [], "document_ids": [], "test": True},
+        )
+        db.add(run)
+        db.flush()
+        delivery = Delivery(
+            subscription_id=subscription.id,
+            subscription_run_id=run.id,
+            channel=subscription.delivery_channel,
+            target_masked=subscription_dict(subscription)["delivery_target"],
+            payload_json={"text": template, "citations": [], "document_ids": []},
+            status="PENDING",
+            idempotency_key=key,
+            attempt_count=0,
+        )
+        db.add(delivery)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = db.scalar(select(Delivery).where(Delivery.idempotency_key == key))
+            if existing is not None:
+                return {
+                    "status": "OK",
+                    "message": "已存在相同 request_key 的测试投递，未重复发送",
+                    "delivery": delivery_dict(existing),
+                }
+            raise
+        db.refresh(delivery)
+        delivery_id = delivery.id
+    sent = deliver_test_delivery(delivery_id)
+    return {"status": "OK", "message": "测试消息已发送", "delivery": sent}
 
 
 def recover_interrupted_runs() -> None:
@@ -460,12 +686,14 @@ def recover_interrupted_runs() -> None:
             delivery.response_summary = "进程重启，投递结果未确认，请人工核对后重试"
             run = db.get(SubscriptionRun, delivery.subscription_run_id)
             run.status = "DELIVERY_FAILED"
+            run.active_key = None
             run.error = delivery.response_summary
             run.finished_at = utcnow()
         running = db.scalars(select(SubscriptionRun).where(SubscriptionRun.status == "RUNNING")).all()
         for run in running:
             if run.status == "RUNNING":
                 run.status = "FAILED"
+                run.active_key = None
                 run.error = "进程重启导致运行中断"
                 run.finished_at = utcnow()
                 if run.workflow_run_id is not None:

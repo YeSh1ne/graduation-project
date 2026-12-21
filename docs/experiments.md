@@ -1,6 +1,7 @@
 # 评测与实验方案
 
-> 版本：v1.8　日期：2026-12-20  
+> 版本：v2.3　日期：2026-12-20  
+> 当前补充：P2 Agent Runtime 12 项离线测试、Skill 包 `SKILL.md` 结构校验 2 项，后端 160 项通过；尚缺真实 Ollama 多步对话与浏览器端到端验收记录  
 > 目标：为论文第 5 章提供可复现的检索、生成、Agent/工作流、商业订阅、第三方投递、系统与部署实验  
 > 对应范围：[scope.md](scope.md)
 
@@ -77,9 +78,9 @@
 ### 1.6 商业订阅与投递后端 MVP（2026-12-19）
 
 - 实现范围：`subscription_search 1.0.0` + `subscription_digest 1.0.0`，三张持久化表（`subscriptions`、`subscription_runs`、`deliveries`），interval/cron 调度、手动执行、按上次成功游标增量检索、`NO_CHANGE` 不调用模型、`DELIVERY_FAILED` 仅重投不重算、飞书自定义机器人 Webhook、可选签名和 Fernet 加密脱敏。
-- 当前边界：只支持 `topic_type=NEWS` 与 `delivery_channel=feishu`；调度器只允许单后端实例运行；真实飞书在线投递、真实 15 秒调度、真实重启恢复均尚未验收；订阅前端页已实现（2026-12-19 追加），`subscription_manage` / `notification_push` Skill、钉钉和企业微信未实现；E7 评测矩阵尚未执行。
+- 当前边界：只支持 `topic_type=NEWS` 与 `delivery_channel=feishu`；调度器只允许单后端实例运行；用户已口头确认真实飞书/调度验收，但 `SCHEDULED`/重启恢复脱敏证据仍待归档；订阅前端页已实现（2026-12-19 追加），`subscription_manage` / `notification_push` Skill 已于 2026-12-20 补齐（见 §1.9），钉钉和企业微信未实现；E7 评测矩阵尚未执行。
 - 机制：每 `SCHEDULER_POLL_SECONDS`（默认 15 秒）由数据库轮询到期订阅；启动时恢复中断的运行与投递；投递失败重试复用已生成摘要。`SENDING` 阶段进程崩溃时第三方是否收到无法确认，因此不能宣称端到端严格 exactly-once；当前无数据库租约、跨进程投递锁或自动退避。
-- 验证：订阅专项 8 项、后端全量 115 项离线测试通过（2026-12-19，搜索/模型/飞书使用替身）；`compileall` 与前端生产构建通过；订阅前端页完成 Edge 无头浏览器冒烟测试（使用虚拟 Webhook，未向真实飞书发送）；未进行真实订阅调度/投递验收。2026-12-20 修正固定站点降级后全量为 131 项通过（含种子移除、固定站点站内检索与编排降级用例）。
+- 验证：订阅专项 8 项、后端全量 115 项离线测试通过（2026-12-19，搜索/模型/飞书使用替身）；`compileall` 与前端生产构建通过；订阅前端页完成 Edge 无头浏览器冒烟测试（使用虚拟 Webhook，未向真实飞书发送）；未进行真实订阅调度/投递验收。2026-12-20 修正固定站点降级后全量为 131 项通过（含种子移除、固定站点站内检索与编排降级用例）；同日并发加固后全量为 135 项通过（订阅专项 12 项，见 §1.8）。
 
 ### 1.7 知识库清理与固定站点降级（2026-12-20，同日修正口径）
 
@@ -89,6 +90,37 @@
 - 适用边界：商品/价格类查询不走固定站点降级；订阅增量检索 `subscription_search`/`subscription_digest` 不走固定站点降级（仍只使用时效窗口内本次新增证据，无新增即 `NO_CHANGE`）；`SEARCH_ENABLED=false` 时不联网（包括固定站点），直接按检索失败处理；固定站点失败只记入 `errors`，不影响另一个站点；两个站点都无匹配时返回 `mode=none`，回答“检索暂时失败”。此前误实现的“搜索失败回退本地知识库低置信度片段（`kb_fallback`）”已撤回，`prompt.py`、`chat.py`、`workflows/engine.py`、`skills/news_search.py` 不再有该标记。
 - 工作流与 Skill：`business_news` 经 `news_search(ingest=true)` 调用 `search_and_ingest`，自动复用固定站点降级（返回 `mode="web"` 与固定站点文章引用）；`web_search` MCP 工具（仅搜索预览，不入库）与订阅链路保持原语义。
 - 验证：SQLite `documents=35`、`chunks=85`，Chroma 向量数 85 且与 `vector_id` 一一对应，无种子来源元数据残留；离线测试 131 项通过（新增 `test_fixed_sites.py` 7 项：关键词抽取、相关性阈值、中国新闻网列表匹配、钛媒体 RSS 匹配、单站失败隔离、无关键词跳过；`test_search_orchestrator.py` 新增 6 项：搜索为空降级、全部引擎失败降级、结果不可用降级、关闭降级开关、商品问题跳过固定站点、低置信度本地片段不复用；另含种子移除 1 项并验证不误删“（站内检索）”文档）；在线冒烟：`search_fixed_sites("人工智能 融资 最新消息", per_source=1, max_pages=1)` 中钛媒体 RSS 命中 1 篇候选（`source=钛媒体（站内检索）`），中国新闻网滚动列表可访问（20 条候选、尝试 4 篇）但该查询无匹配，未写入开发库。未重跑真实百度/360 整链、Ollama 流式回答与飞书投递。
+
+### 1.8 订阅并发与幂等加固（2026-12-20）
+
+- 背景：订阅调度器为单进程 `AsyncIOScheduler`；原有“先查 `RUNNING` 再插入”与“先读投递状态再改 `SENDING`”均非原子，并发手动执行可能重复分析、并发重试可能重复发送。
+- 实现：`subscription_runs` 新增 `active_key`（`RUNNING` 写入 `str(subscription_id)`，终态/中断恢复清空）与唯一索引 `ux_subscription_runs_active_key`，`execute_subscription` 捕获 `IntegrityError` 回滚并返回 409/40902；`deliver_delivery` 发送前调用 `claim_delivery` 执行单条原子 `UPDATE ... WHERE status IN ('PENDING','FAILED')` 抢占发送权（`attempt_count+1`），未抢到时按 `SUCCEEDED`（幂等返回）/`SENDING`（409/40903）/其他（409 稍后重试）处理；新增 `backend/app/db/migrations.py::ensure_runtime_schema(engine)` 在 `init_db()` 末尾幂等补列/建索引（兼容 SQLite 与 MySQL，不引入 Alembic）。
+- 边界：只解决单后端进程内的并发；仍无跨进程租约、分布式投递锁、自动退避重试；`SENDING` 阶段进程崩溃无法确认送达，不能宣称 exactly-once；`subscriptions.request_key` 当时留到 P1，现已于同日补齐（见 §1.9）。
+- 验证：`pytest -q` → `135 passed`（约 20 秒；订阅专项 12 项、工作流专项 12 项）。新增 4 项用例：并发手动执行（仅 1 次 `run_workflow`、另 1 次 409/40902）、`active_key` 唯一约束与终态清空后可再次执行、并发投递重试（仅 1 次 `send_feishu`、`attempt_count=2`、另 1 次 409/40903）、`claim_delivery` 对 `CLAIMED/SENDING/SUCCEEDED/NOT_FOUND` 的返回语义；中断恢复用例断言清空 `active_key`。开发库迁移校验：`subscription_runs` 已含 `active_key` 列与 `ux_subscription_runs_active_key` 索引，历史 3 条运行 `active_key` 为 NULL，历史投递记录未改动。未做 MySQL/多进程并发压测与真实飞书验收。
+- 现状备注：开发库知识库在 13:12–13:22 CST 因用户真实对话检索自然增长为 46 篇 / 125 切片（无种子来源，Chroma 125 向量一致）。
+
+### 1.9 P1 订阅/推送 Skill 与权限分层（2026-12-20）
+
+- 实现范围：删除历史实验骨架 `cs_faq`（适配器、manifest、测试与开发库记录）；新增 `subscription_manage 1.0.0`（`list/get/create/update/set_enabled/disable`，`data_scope=self`，权限 `subscription:manage`）与 `notification_push 1.0.0`（`send_test/retry_delivery/get_delivery`，`data_scope=self`，权限 `notification:push`）。
+- 安全与幂等：两个 Skill 入参不含 `webhook/secret/text/channel/recipient`；输出、预览与审计只含掩码与交付字段，不泄漏密文。`subscription_manage create` 只复制当前用户既有订阅的加密投递配置（无可用目标返回 `NEED_DELIVERY_TARGET` 且不落库），`subscriptions.request_key` 与 `(user_id, request_key)` 唯一索引保证同用户重复请求返回既有订阅；`update` 不允许换投递目标；写动作 `confirm=false` 只返回 `NEED_CONFIRMATION` + 预览。`notification_push send_test` 只发固定模板，同 `request_key` 幂等不重发，同订阅 60 秒冷却返回 `RATE_LIMITED`，使用 `trigger_type=TEST` 合成运行且不在订阅运行列表展示；`retry_delivery` 仅对 `FAILED` 且所属运行 `DELIVERY_FAILED` 的投递生效，复用 `claim_delivery`/`deliver_delivery`（测试投递走 `deliver_test_delivery`），`SUCCEEDED` 返回 `ALREADY_DELIVERED`、`SENDING` 返回 `IN_PROGRESS`、`attempt_count>=10` 返回 `ATTEMPT_LIMIT`。
+- 权限与暴露边界：`registry.py` 改为 `ROLE_PERMISSIONS`（`USER`：`news:search/subscription:manage/notification:push`；`SERVICE`：`news:search`；`ADMIN` 全部）；新增 `is_mcp_callable`，MCP `skill_list` 过滤 `data_scope=self` 与 `SERVICE` 无权限 Skill，`skill_invoke` 调用两个新 Skill 返回 40302；REST `/api/v1/skills/{id}/invoke` 以 USER JWT 可成功调用且仅操作本人数据。
+- 迁移：`ensure_runtime_schema` 补齐 `subscriptions.request_key` 列与 `ux_subscriptions_user_request_key` 唯一索引，开发库迁移已校验。
+- 验证：新增 `backend/tests/test_subscription_skills.py` 12 项全离线用例（列表/详情隔离与掩码、create 复制配置与审计脱敏、无目标 `NEED_DELIVERY_TARGET`、越权来源 `NOT_FOUND`、`request_key` 幂等、update 重算与 disable 保留历史、确认门无写库、send_test 成功/幂等/冷却、retry_delivery 仅失败可重试且成功后不重发、并发两次 retry 仅发送一次、MCP 过滤与拒绝、REST USER 调用与 `user_id=None`/无权限拒绝）；更新 `test_skill_registry.py`/`test_skill_api.py` 移除 `cs_faq` 断言并改测新 Skill/权限；后端全量 **`146 passed in 25.98s`**（工作流专项 12、订阅专项 12、P1 专项 12）。开发库清理后 `skills` 为 `news_search 1.0.0`、`subscription_search 1.0.1`、`subscription_manage 1.0.0`、`notification_push 1.0.0`；知识库校验为 49 篇 / 137 切片（无种子来源）。未做真实飞书调用与真实 Ollama 搜索；发送路径在测试中使用替身。
+
+### 1.10 P2 Agent Runtime 专项（2026-12-20）
+
+- 实现：`app/agent/intent.py` 规则意图路由（`SUBSCRIPTION / UNSUPPORTED / NEWS`）；`app/agent/runtime.py` 订阅/推送多步工具循环（最多 6 轮、整体 120 秒、工具来自按 `ROLE_PERMISSIONS` 过滤的 Skill Registry、`news_search` 强制 `ingest=false`）；`app/api/agent.py` 三个接口；`agent_runs` 表；前端 `ChatView.vue` 默认关闭的智能体模式开关、步骤时间线、待确认卡片与历史恢复。
+- 护栏：坏 JSON 重试 1 次后 `FAILED`；重复 `(tool, 规范化参数)` 记 `DUPLICATE_CALL`；敏感参数键拒绝；工具异常/超时作为观察结果反馈模型；写操作（`subscription_manage create/update/set_enabled/disable`、`notification_push send_test/retry_delivery`）首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，模型自填 `confirm=true` 也被改写；确认后重放同一 `tool+arguments`；取消或新要求清空 pending。
+- 测试：新增 `backend/tests/test_agent_runtime.py` 12 项，全部使用脚本化假模型/临时库离线的用例：意图规则与拒绝不调模型、NEWS 委托不重复落库、多步预览/确认/取消、模型自填确认被改写与审计 `false`、重复调用去重、非法 JSON 重试与连续失败降级、6 轮 `MAX_ROUNDS`、工具超时反馈、REST 运行与本人隔离、越权/归档会话在创建运行记录前拒绝、ADMIN 按 ID 读取。
+- 结果：`python -m compileall -q app` 退出码 0；`pytest -q` → 160 passed（适配器迁入 `scripts/adapter.py` 后全量复测 **`160 passed in 31.74s`**）；前端未改动，沿用此前通过的 `npm run build`。
+- 边界：未做真实 Ollama 智能体多步对话与浏览器点击确认/取消端到端演示；测试会写入 `data/logs/mcp_audit.jsonl`，不得把测试日志作为验收证据；`agent_runs` 由 `create_all` 建表，未写独立迁移脚本。
+
+### 1.11 Skill 包结构向主流规范靠拢（2026-12-20）
+
+- 变更：将 `backend/app/skills/manifests/*.json` 迁移为 `backend/app/skills/packages/<skill_id>/{SKILL.md,manifest.json}`，并进一步把 4 个适配器 `app/skills/*.py` 迁入各包 `scripts/adapter.py`（`entry` 改为 `app.skills.packages.<skill_id>.scripts.adapter:run`，4 个内置 Skill 版本统一升至 `1.1.0`）。`SKILL.md` 采用主流 Agent Skills 的 YAML frontmatter（必填 `name`、`description`，可选 `metadata`/`compatibility`/`license`）+ Markdown 正文；`manifest.json` 为可执行契约（版本、入口、Schema、权限、超时、示例）。
+- 校验：新增 `backend/app/skills/package.py`，校验 frontmatter 合法、`name` 2～64 且为小写字母/数字/连字符/下划线、`description` 非空且 ≤1024、正文非空、目录名 = `name` = `manifest.skill_id`、`SKILL.md` 与 manifest 的 `description` 一致；不合法抛 `400/40002`。
+- 运行时：`SkillRegistry` 维护 `SkillPackage` 缓存，`list_skills()`/`get_skill()` 返回的字典附加 `instructions`；`app/agent/runtime.py` 在系统 Prompt 的工具说明中注入 `instructions`，使模型能看到 `SKILL.md` 的使用说明与确认约束。后续将 4 个适配器迁入各包 `scripts/adapter.py`，`manifest.entry` 改为 `app.skills.packages.<skill_id>.scripts.adapter:run`，内置版本统一升至 `1.1.0`。
+- 验证：新增/更新 `test_skill_registry.py` 2 项用例（内置 4 个包均符合布局且正文可读取；缺 `SKILL.md`、`name` 不一致、缺 `description` 均被拒绝），并在 `test_agent_runtime.py` 断言系统 Prompt 包含 `SKILL.md` 正文；后端全量 **`160 passed in 32.28s`**，`compileall` 退出码 0。前端无改动，沿用此前通过的 `npm run build`。
 
 ## 2. 评测集
 

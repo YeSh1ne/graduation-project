@@ -39,7 +39,9 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    """创建缺失的表（幂等）。"""
+    """创建缺失的表并补齐运行时列/索引（幂等）。"""
     from app.db import models  # noqa: F401  # 注册所有模型
+    from app.db.migrations import ensure_runtime_schema
 
     Base.metadata.create_all(bind=engine)
+    ensure_runtime_schema(engine)

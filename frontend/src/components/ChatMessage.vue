@@ -14,10 +14,44 @@
       </template>
 
       <div v-else class="bubble bubble--assistant">
+        <div v-if="agentSteps.length" class="agent-steps">
+          <p class="agent-steps-title">执行步骤</p>
+          <ol class="agent-step-list">
+            <li v-for="(step, index) in agentSteps" :key="`${index}-${step.tool}`" class="agent-step">
+              <span class="agent-step-index">{{ index + 1 }}</span>
+              <span class="agent-step-tool">{{ step.tool }}</span>
+              <span class="agent-step-status">{{ stepStatusLabel(step.status) }}</span>
+              <span v-if="step.latency_ms" class="agent-step-latency">{{ step.latency_ms }} ms</span>
+            </li>
+          </ol>
+        </div>
+
         <div v-if="message.content" class="message-text" v-html="renderedContent"></div>
         <div v-else-if="streaming && !message.error" class="message-pending" aria-live="polite">
           <span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-          正在查阅资料并生成回答…
+          正在调用工具并整理结果…
+        </div>
+
+        <div v-if="pending" class="agent-pending">
+          <p class="agent-pending-title">等待确认</p>
+          <pre class="agent-pending-preview">{{ prettyPreview }}</pre>
+          <div v-if="confirmable" class="agent-pending-actions">
+            <button
+              type="button"
+              class="agent-confirm-button"
+              @click="emit('agent-confirm', '确认')"
+            >
+              确认执行
+            </button>
+            <button
+              type="button"
+              class="agent-cancel-button"
+              @click="emit('agent-confirm', '取消')"
+            >
+              取消
+            </button>
+          </div>
+          <p v-else class="agent-pending-hint">这条确认已处理，或请继续输入以取消/新要求。</p>
         </div>
 
         <div v-if="message.error" class="message-error" role="alert">
@@ -86,7 +120,51 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  confirmable: {
+    type: Boolean,
+    default: false,
+  },
 })
+
+const emit = defineEmits(['agent-confirm'])
+
+const agentSteps = computed(() => {
+  const steps = props.message.agentRun?.state?.steps
+  return Array.isArray(steps) ? steps : []
+})
+
+const pending = computed(() => {
+  if (props.message.agentRun?.status !== 'WAITING_CONFIRMATION') return null
+  return props.message.agentRun?.state?.pending || null
+})
+
+const prettyPreview = computed(() => {
+  const preview = pending.value?.preview
+  if (!preview) return '将执行待确认的写操作。'
+  try {
+    return JSON.stringify(preview, null, 2)
+  } catch {
+    return String(preview)
+  }
+})
+
+function stepStatusLabel(status) {
+  const labels = {
+    OK: '成功',
+    CONFIRMED: '已确认执行',
+    NEED_CONFIRMATION: '等待确认',
+    DUPLICATE_CALL: '重复调用已跳过',
+    TOOL_NOT_AVAILABLE: '工具不可用',
+    INVALID_ARGUMENTS: '参数无效',
+    SENSITIVE_ARGUMENT_REJECTED: '敏感参数已拒绝',
+    TIMEOUT: '超时',
+    ERROR: '失败',
+    SUCCEEDED: '已完成',
+    FAILED: '失败',
+    RUNNING: '运行中',
+  }
+  return labels[status] || status || '完成'
+}
 
 const displayRole = computed(() => (props.message.role === 'user' ? 'user' : 'assistant'))
 
@@ -328,6 +406,136 @@ const finishLabel = computed(() => {
     opacity: 1;
     transform: translateY(-4px);
   }
+}
+
+.agent-steps {
+  margin-bottom: 11px;
+  padding: 10px 12px;
+  border: 1px solid #e3eaf8;
+  border-radius: 11px;
+  background: #f7f9ff;
+}
+
+.agent-steps-title {
+  margin: 0 0 7px;
+  color: #6d7d9e;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.agent-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #465978;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.agent-step-index {
+  display: inline-grid;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border-radius: 999px;
+  background: #e5ecff;
+  color: #3c5bcc;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.agent-step-tool {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  color: #2d4168;
+}
+
+.agent-step-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e8f5ee;
+  color: #23714a;
+  font-size: 10px;
+}
+
+.agent-step-latency {
+  margin-left: auto;
+  color: #8d99b1;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-pending {
+  margin-top: 11px;
+  padding: 11px 12px;
+  border: 1px solid #f0d9a8;
+  border-radius: 11px;
+  background: #fffaf0;
+}
+
+.agent-pending-title {
+  margin: 0 0 7px;
+  color: #93620f;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.agent-pending-preview {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: #fff;
+  color: #4b5b76;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-pending-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.agent-confirm-button,
+.agent-cancel-button {
+  padding: 6px 13px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-confirm-button {
+  border: none;
+  background: linear-gradient(135deg, #6e8fff, #355cf0);
+  color: #fff;
+}
+
+.agent-cancel-button {
+  border: 1px solid #e2d6bc;
+  background: #fff;
+  color: #7a6338;
+}
+
+.agent-pending-hint {
+  margin: 8px 0 0;
+  color: #9a7b44;
+  font-size: 10.5px;
 }
 
 .message-error {

@@ -25,7 +25,7 @@ from app.rag.retriever import retrieve
 from app.search.base import SearchError, SearchNotConfigured
 from app.search.service import search_web
 from app.skills.base import SkillContext
-from app.skills.registry import invoke_skill, list_skills
+from app.skills.registry import invoke_skill, is_mcp_callable, list_skills
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +54,8 @@ def kb_search(query: str, top_k: int = 5) -> dict[str, Any]:
 def skill_list() -> dict[str, Any]:
     """列出当前启用的业务 Skill 及其输入输出 Schema。"""
     start = time.perf_counter()
-    items = list_skills()
+    # MCP 以 SERVICE 身份调用：不暴露 data_scope=self 或权限不被 SERVICE 覆盖的 Skill。
+    items = [item for item in list_skills() if is_mcp_callable(item)]
     write_audit("skill_list", {}, "ok", {"count": len(items), "elapsed": _elapsed(start)})
     return {"count": len(items), "results": items}
 

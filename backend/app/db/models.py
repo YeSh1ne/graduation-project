@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -259,6 +260,10 @@ class WorkflowRun(Base):
 
 class Subscription(Base, TimestampMixin):
     __tablename__ = "subscriptions"
+    __table_args__ = (
+        # 同一用户重复 request_key 幂等；多个 NULL 不冲突（SQLite/MySQL 均可移植）。
+        Index("ux_subscriptions_user_request_key", "user_id", "request_key", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(
@@ -273,6 +278,7 @@ class Subscription(Base, TimestampMixin):
     delivery_channel: Mapped[str] = mapped_column(String(16), default="feishu")
     delivery_config_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    request_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
@@ -283,7 +289,11 @@ class Subscription(Base, TimestampMixin):
 
 class SubscriptionRun(Base):
     __tablename__ = "subscription_runs"
-    __table_args__ = (UniqueConstraint("subscription_id", "scheduled_at"),)
+    __table_args__ = (
+        UniqueConstraint("subscription_id", "scheduled_at"),
+        # 同一订阅最多一个 RUNNING 运行：运行期间写入 subscription_id，终态清空。
+        Index("ux_subscription_runs_active_key", "active_key", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     subscription_id: Mapped[int] = mapped_column(
@@ -295,6 +305,7 @@ class SubscriptionRun(Base):
     scheduled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     trigger_type: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="RUNNING", nullable=False)
+    active_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cursor_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -302,6 +313,30 @@ class SubscriptionRun(Base):
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentRun(Base):
+    """Agent 多步工具循环的运行记录（state 保存步骤、待确认项与最终回答）。"""
+
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), index=True, nullable=False
+    )
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id"), index=True, nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(24), default="RUNNING", nullable=False)
+    intent: Mapped[str] = mapped_column(String(24), default="NEWS", nullable=False)
+    state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    trace_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Delivery(Base, TimestampMixin):

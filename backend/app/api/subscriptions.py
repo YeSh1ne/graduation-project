@@ -16,6 +16,7 @@ from app.core.responses import ok
 from app.db.models import Delivery, Subscription, SubscriptionRun, User
 from app.db.session import get_db
 from app.services.subscriptions import (
+    TEST_TRIGGER,
     compute_next_run,
     create_subscription,
     deliver_delivery,
@@ -214,7 +215,10 @@ def list_runs(
     stmt = (
         select(SubscriptionRun)
         .join(Subscription, Subscription.id == SubscriptionRun.subscription_id)
-        .where(Subscription.user_id == current_user.id)
+        .where(
+            Subscription.user_id == current_user.id,
+            SubscriptionRun.trigger_type != TEST_TRIGGER,
+        )
     )
     if subscription_id is not None:
         stmt = stmt.where(SubscriptionRun.subscription_id == subscription_id)
@@ -232,7 +236,11 @@ def get_run(
     row = db.scalar(
         select(SubscriptionRun)
         .join(Subscription, Subscription.id == SubscriptionRun.subscription_id)
-        .where(SubscriptionRun.id == run_id, Subscription.user_id == current_user.id)
+        .where(
+            SubscriptionRun.id == run_id,
+            Subscription.user_id == current_user.id,
+            SubscriptionRun.trigger_type != TEST_TRIGGER,
+        )
     )
     if row is None:
         raise AppError(404, 40409, "订阅运行记录不存在")

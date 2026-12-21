@@ -233,6 +233,8 @@
               :key="message._key"
               :message="message"
               :streaming="Boolean(message._streaming)"
+              :confirmable="isConfirmable(message)"
+              @agent-confirm="sendAgentConfirm"
             />
           </div>
 
@@ -273,7 +275,20 @@
 
         <footer class="composer-area">
           <form class="composer" @submit.prevent="submitMessage">
-            <div v-if="streaming" class="composer-top">
+            <div class="composer-top">
+              <label class="agent-toggle" :class="{ 'is-on': agentMode, 'is-disabled': streaming }">
+                <input
+                  v-model="agentMode"
+                  type="checkbox"
+                  class="agent-toggle-input"
+                  :disabled="streaming"
+                />
+                <span class="agent-toggle-track" aria-hidden="true">
+                  <span class="agent-toggle-thumb"></span>
+                </span>
+                <span class="agent-toggle-copy">智能体模式</span>
+                <small>工具调用 · 写操作确认</small>
+              </label>
               <span v-if="streaming" class="stop-hint">正在生成，可随时停止。</span>
             </div>
 
@@ -339,6 +354,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ChatMessage from '../components/ChatMessage.vue'
+import { agentApi } from '../api/agent'
 import { streamChat } from '../api/chat'
 import { sessionsApi } from '../api/sessions'
 import { auth, logoutUser } from '../stores/auth'
@@ -353,6 +369,8 @@ const messages = ref([])
 const messagesLoading = ref(false)
 const draft = ref('')
 const streaming = ref(false)
+const agentMode = ref(false)
+const agentRunning = ref(false)
 const sidebarOpen = ref(false)
 const errorMessage = ref('')
 const messageScroller = ref(null)
@@ -371,7 +389,9 @@ const samplePrompts = [
   '跨境电商和出海营销最近有哪些动态？',
 ]
 
-const busy = computed(() => streaming.value || messagesLoading.value || sessionsLoading.value)
+const busy = computed(
+  () => streaming.value || agentRunning.value || messagesLoading.value || sessionsLoading.value,
+)
 
 const canSend = computed(
   () => !busy.value && draft.value.trim().length > 0 && draft.value.length <= 4000,
@@ -384,10 +404,25 @@ const activeSession = computed(
 const pageTitle = computed(() => activeSession.value?.title || '新的对话')
 
 const headerSubtitle = computed(() => {
+  if (agentMode.value) {
+    return '智能体模式：自动路由并调用工具，写操作会先确认'
+  }
   if (activeSession.value) {
     return `更新于 ${formatDateTime(activeSession.value.updated_at)}`
   }
   return '直接提问，回答会附带知识库引用'
+})
+
+const latestPendingKey = computed(() => {
+  const last = messages.value[messages.value.length - 1]
+  if (
+    last?.role === 'assistant' &&
+    last.agentRun?.status === 'WAITING_CONFIRMATION' &&
+    last.agentRun?.state?.pending
+  ) {
+    return last._key
+  }
+  return null
 })
 
 const statusLabel = computed(() => {
@@ -437,12 +472,40 @@ function scrollToBottom(smooth = false) {
 }
 
 function normalizeMessage(message) {
+  const agentCall = (Array.isArray(message.tool_calls) ? message.tool_calls : []).find(
+    (item) => item?.tool === 'agent',
+  )
+  const agentRun = agentCall
+    ? {
+        run_id: agentCall.agent_run_id,
+        status: agentCall.status,
+        intent: agentCall.intent,
+        conversation_id: message.conversation_id,
+        state: {
+          steps: Array.isArray(agentCall.steps) ? agentCall.steps : [],
+          pending: agentCall.pending || null,
+          workflow_run_id: agentCall.workflow_run_id || null,
+          subscription_id: agentCall.subscription_id || null,
+          delivery_id: agentCall.delivery_id || null,
+        },
+      }
+    : null
   return {
     ...message,
+    agentRun,
     citations: Array.isArray(message.citations) ? message.citations : [],
     _key: `message-${message.id ?? createTempKey('m')}`,
     _streaming: false,
   }
+}
+
+function isConfirmable(message) {
+  return !busy.value && latestPendingKey.value === message._key
+}
+
+function sendAgentConfirm(decision) {
+  if (busy.value) return
+  sendQuestion(decision, { forceAgent: true })
 }
 
 function handleAuthError(error) {
@@ -579,7 +642,120 @@ function sendSample(prompt) {
   sendQuestion(prompt)
 }
 
-async function sendQuestion(rawText) {
+function sendQuestion(rawText, { forceAgent = false } = {}) {
+  if (agentMode.value || forceAgent) {
+    sendAgentQuestion(rawText)
+    return
+  }
+  sendStreamQuestion(rawText)
+}
+
+async function sendAgentQuestion(rawText) {
+  const text = (rawText ?? '').trim()
+  if (!text || busy.value) return
+  if (text.length > 4000) {
+    errorMessage.value = '单条问题不能超过 4000 个字符。'
+    return
+  }
+  errorMessage.value = ''
+  draft.value = ''
+  await nextTick()
+  resizeTextarea()
+
+  const userKey = createTempKey('user')
+  const assistantKey = createTempKey('assistant')
+  const now = new Date().toISOString()
+  messages.value.push(
+    {
+      id: null,
+      role: 'user',
+      content: text,
+      citations: [],
+      created_at: now,
+      _key: userKey,
+      _streaming: false,
+    },
+    {
+      id: null,
+      role: 'assistant',
+      content: '',
+      citations: [],
+      created_at: now,
+      _key: assistantKey,
+      _streaming: true,
+      agentRun: null,
+    },
+  )
+
+  const assistantOf = () => messages.value.find((message) => message._key === assistantKey)
+  streaming.value = true
+  agentRunning.value = true
+  scrollToBottom(true)
+  const controller = new AbortController()
+  abortController = controller
+  let seenConversationId = null
+  let authFailed = false
+
+  try {
+    const data = await agentApi.run(
+      {
+        message: text,
+        conversation_id: activeSessionId.value,
+        confirm: false,
+      },
+      { signal: controller.signal },
+    )
+    const assistant = assistantOf()
+    if (assistant) {
+      const usage = data?.state?.usage || {}
+      assistant.content = data?.state?.answer || ''
+      assistant.citations = Array.isArray(data?.state?.citations) ? data.state.citations : []
+      assistant.trace_id = data?.trace_id || ''
+      assistant.prompt_tokens = usage.prompt_tokens ?? null
+      assistant.completion_tokens = usage.completion_tokens ?? null
+      assistant.agentRun = data
+      assistant.finish_reason = data?.status === 'SUCCEEDED' ? 'stop' : data?.status || ''
+      if (data?.status === 'FAILED') {
+        assistant.error = data?.state?.answer || 'Agent 执行失败，请稍后重试。'
+      }
+    }
+    if (typeof data?.conversation_id === 'number') {
+      seenConversationId = data.conversation_id
+      if (!activeSessionId.value) {
+        activeSessionId.value = data.conversation_id
+        refreshSessionsSilently()
+      }
+    }
+  } catch (error) {
+    const assistant = assistantOf()
+    if (error?.name === 'AbortError') {
+      if (assistant) {
+        assistant.finish_reason = 'cancel'
+        if (!assistant.content && !assistant.error) assistant.error = '已停止等待。'
+      }
+    } else if (handleAuthError(error)) {
+      authFailed = true
+    } else if (assistant) {
+      assistant.error = error?.message || 'Agent 请求失败，请稍后重试。'
+      assistant.error_code = error?.code ?? ''
+      assistant.trace_id = error?.trace_id || assistant.trace_id
+    } else {
+      errorMessage.value = error?.message || '发送失败，请稍后重试。'
+    }
+  } finally {
+    const assistant = assistantOf()
+    if (assistant) assistant._streaming = false
+    streaming.value = false
+    agentRunning.value = false
+    abortController = null
+    if (seenConversationId && !authFailed) {
+      refreshSessionsSilently()
+    }
+    scrollToBottom()
+  }
+}
+
+async function sendStreamQuestion(rawText) {
   const text = (rawText ?? '').trim()
   if (!text || busy.value) return
   if (text.length > 4000) {
@@ -1483,6 +1659,70 @@ onBeforeUnmount(() => {
   gap: 10px;
   margin-bottom: 5px;
   padding: 0 2px;
+}
+
+.agent-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #6d7d9e;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+}
+
+.agent-toggle.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.agent-toggle-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.agent-toggle-track {
+  position: relative;
+  display: inline-block;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: #dbe3f4;
+  transition: background-color 0.18s ease;
+}
+
+.agent-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(20, 33, 61, 0.2);
+  transition: transform 0.18s ease;
+}
+
+.agent-toggle.is-on .agent-toggle-track {
+  background: #4569ee;
+}
+
+.agent-toggle.is-on .agent-toggle-thumb {
+  transform: translateX(13px);
+}
+
+.agent-toggle-copy {
+  color: #465978;
+  font-weight: 600;
+}
+
+.agent-toggle small {
+  color: #9aa7be;
+  font-size: 10px;
 }
 
 .stop-hint {

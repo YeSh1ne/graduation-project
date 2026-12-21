@@ -1,9 +1,9 @@
 # 数据库设计（ER）
 
-> 版本：v1.1　日期：2026-12-19  
+> 版本：v1.3　日期：2026-12-20  
 > 数据库：MySQL 8，字符集 `utf8mb4`，排序规则 `utf8mb4_0900_ai_ci`  
-> 对应模块：用户与会话、Token 账本、文档与知识库、Skill/工作流、商业订阅与第三方投递  
-> 实现边界：`subscriptions`、`subscription_runs`、`deliveries` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 幂等创建；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
+> 对应模块：用户与会话、Token 账本、文档与知识库、Skill/工作流、商业订阅与第三方投递、Agent 运行记录  
+> 实现边界：`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs`、`agent_runs`（P2 新增，由 `create_all` 自动建表，未写独立迁移脚本）已在开发环境 SQLite 中实现，启动时由 `init_db()` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
 
 ## 1. 设计原则
 
@@ -209,6 +209,7 @@ erDiagram
         boolean enabled
         datetime next_run_at
         datetime last_success_at
+        varchar request_key "可空；Skill create 幂等键，(user_id, request_key) 唯一"
         datetime created_at
         datetime updated_at
     }
@@ -220,6 +221,7 @@ erDiagram
         datetime scheduled_at
         varchar trigger_type "SCHEDULED / MANUAL / RETRY"
         varchar status "PENDING / RUNNING / SUCCEEDED / FAILED"
+        varchar active_key "RUNNING 时写入 subscription_id，终态清空"
         json cursor_json
         text error
         datetime started_at
@@ -260,10 +262,11 @@ erDiagram
 | `skill_versions` | Skill 版本清单 | `skill_id + version` 唯一 |
 | `workflows` | 工作流当前状态 | `workflow_id` 唯一；`enabled` 控制启停 |
 | `workflow_versions` | 工作流版本定义 | `workflow_id + version` 唯一 |
+| `agent_runs` | 已新增（2026-12-20）：`id`、`user_id`（FK users，索引）、`conversation_id`（可空 FK conversations，索引）、`status`（RUNNING/SUCCEEDED/WAITING_CONFIRMATION/MAX_ROUNDS/FAILED）、`intent`（SUBSCRIPTION/UNSUPPORTED/NEWS）、`state` JSON（steps/pending/answer/citations/usage/workflow_run_id 等）、`trace_id`、`started_at`、`finished_at`；由 `create_all` 自动建表，尚未写 Alembic 迁移 |
 | `workflow_runs` | 工作流执行实例 | 保存运行状态与节点状态 JSON；`trace_id` 关联日志 |
 | `tool_calls` | Skill/工具调用记录 | 可按 `run_id`、`trace_id` 查询；记录耗时与状态 |
-| `subscriptions` | 用户商业订阅与投递配置 | 只属于对应用户；保存调度状态；Webhook/密钥密文保存 |
-| `subscription_runs` | 每次定时或手动分析运行 | `subscription_id + scheduled_at` 唯一；关联 `workflow_run_id`；保留增量游标 |
+| `subscriptions` | 用户商业订阅与投递配置 | 只属于对应用户；保存调度状态；Webhook/密钥密文保存；`request_key` 可空，`(user_id, request_key)` 唯一索引保证 Skill 创建幂等（同用户重复请求返回既有订阅） |
+| `subscription_runs` | 每次定时或手动分析运行 | `subscription_id + scheduled_at` 唯一；`active_key` 活动运行唯一索引（`RUNNING` 写入 `subscription_id`，终态清空）；关联 `workflow_run_id`；保留增量游标 |
 | `deliveries` | 每次第三方消息投递 | 幂等键唯一；目标只存掩码；记录状态、重试和响应摘要 |
 
 ## 4. 建议索引与约束
@@ -277,6 +280,8 @@ CREATE UNIQUE INDEX uk_chunks_doc_idx ON chunks(document_id, chunk_index);
 CREATE UNIQUE INDEX uk_skill_versions ON skill_versions(skill_id, version);
 CREATE UNIQUE INDEX uk_workflow_versions ON workflow_versions(workflow_id, version);
 CREATE UNIQUE INDEX uk_subscription_run_schedule ON subscription_runs(subscription_id, scheduled_at);
+CREATE UNIQUE INDEX ux_subscription_runs_active_key ON subscription_runs(active_key);
+CREATE UNIQUE INDEX ux_subscriptions_user_request_key ON subscriptions(user_id, request_key);
 CREATE UNIQUE INDEX uk_deliveries_idem ON deliveries(idempotency_key);
 
 CREATE INDEX idx_conversations_user_time ON conversations(user_id, created_at);
@@ -296,8 +301,9 @@ CREATE INDEX idx_deliveries_run ON deliveries(subscription_run_id);
 3. **文档版本**：文档正文更新后，旧 chunk 与新 chunk 以 `doc_version` 区分；索引切换完成后将旧版本标记为归档。
 4. **Skill/工作流版本**：`skills.current_version` 与 `workflows.current_version` 指向当前生效版本；回滚只改变指向，不删除旧版本。
 5. **外部调用身份**：`api_keys.owner_user_id` 是外部工具调用的默认主体；订阅、立即执行和投递重试只接受路径中的资源 ID，再从服务端校验 `user_id`，避免越权。
-6. **调度幂等**：`subscription_runs(subscription_id, scheduled_at)` 唯一；只有分析和投递成功后才推进 `last_success_at` 与增量游标。当前“单订阅同时只运行一个实例”仅为服务层非原子检查，尚无数据库租约或跨进程锁，计划作为后续加固项。
-7. **投递幂等**：`deliveries.idempotency_key` 唯一；分析成功但推送失败时只新增投递尝试，不重新执行分析。完整 Webhook、签名密钥和第三方响应中的敏感内容不得写入普通日志。
+6. **调度幂等**：`subscription_runs(subscription_id, scheduled_at)` 唯一；只有分析和投递成功后才推进 `last_success_at` 与增量游标。2026-12-20 已实现 `active_key` 活动运行唯一占坑（`RUNNING` 写入 `str(subscription_id)`，终态清空；唯一索引 `ux_subscription_runs_active_key`，由 `ensure_runtime_schema` 幂等迁移），单进程并发手动/定时执行只允许一个成功；仍无跨进程租约与分布式锁，部署保持单后端实例。
+7. **投递幂等**：`deliveries.idempotency_key` 唯一；分析成功但推送失败时只新增投递尝试，不重新执行分析。2026-12-20 已实现 `claim_delivery` 原子 CAS（`PENDING/FAILED → SENDING` 且 `attempt_count+1`），并发重试只发送一次，另一请求得到 409/40903。测试消息使用独立幂等键 `subscription-test:<subscription_id>:<request_key>` 与 `trigger_type=TEST` 合成运行，不进入订阅运行列表/游标；同订阅 60 秒冷却。完整 Webhook、签名密钥和第三方响应中的敏感内容不得写入普通日志。
+8. **订阅创建幂等**：`subscriptions(user_id, request_key)` 唯一（`request_key` 可空，多个 NULL 不冲突）；`subscription_manage create` 先查同用户同键返回既有订阅，插入冲突回滚后重查，不产生第二条订阅。开发库已由 `ensure_runtime_schema` 幂等补列/建索引。
 
 ## 6. 待定项
 

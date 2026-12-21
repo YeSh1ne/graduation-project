@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import json
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
@@ -21,10 +20,25 @@ from app.db import SessionLocal
 from app.db.models import Skill, SkillVersion, ToolCall
 from app.skills.base import SkillContext
 from app.skills.manifest import SkillManifest
+from app.skills.package import SkillPackage, iter_skill_packages
 
-_MANIFEST_DIR = Path(__file__).resolve().parent / "manifests"
+_PACKAGE_DIR = Path(__file__).resolve().parent / "packages"
 _EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="skill")
-_DEFAULT_PERMISSIONS = {"news:search", "cs:faq:read"}
+_PACKAGE_CACHE: dict[str, SkillPackage] = {}
+# 按角色授予权限；ADMIN 在 _check_permissions 中直接放行全部权限。
+# SERVICE（MCP 调用）不授予订阅管理与消息推送权限。
+ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
+    "USER": frozenset({"news:search", "subscription:manage", "notification:push"}),
+    "SERVICE": frozenset({"news:search"}),
+}
+
+
+def is_mcp_callable(manifest: Mapping[str, Any]) -> bool:
+    """MCP（SERVICE 身份）可发现/调用的 Skill：非 self 作用域且权限被 SERVICE 覆盖。"""
+    if manifest.get("data_scope") == "self":
+        return False
+    permissions = set(manifest.get("permissions", []))
+    return permissions <= ROLE_PERMISSIONS["SERVICE"]
 
 
 def _load_entry(entry: str):
@@ -80,7 +94,31 @@ def _skill_dict(db: Session, skill: Skill) -> dict[str, Any]:
     manifest["owner_name"] = skill.owner_name
     manifest["created_at"] = skill.created_at.isoformat() if skill.created_at else None
     manifest["updated_at"] = skill.updated_at.isoformat() if skill.updated_at else None
+    package = _PACKAGE_CACHE.get(skill.skill_id)
+    if package is not None:
+        manifest["instructions"] = package.body
     return manifest
+
+
+def list_skill_packages() -> list[SkillPackage]:
+    """返回 packages 目录下已加载的 Skill 包（按 skill_id 排序）。"""
+    if not _PACKAGE_CACHE:
+        _refresh_package_cache()
+    return [_PACKAGE_CACHE[key] for key in sorted(_PACKAGE_CACHE)]
+
+
+def _refresh_package_cache() -> None:
+    _PACKAGE_CACHE.clear()
+    for package in iter_skill_packages(_PACKAGE_DIR):
+        _PACKAGE_CACHE[package.name] = package
+
+
+def get_skill_instructions(skill_id: str) -> str | None:
+    """读取 Skill 的 SKILL.md 正文；未找到包时返回 None。"""
+    if not _PACKAGE_CACHE:
+        _refresh_package_cache()
+    package = _PACKAGE_CACHE.get(skill_id)
+    return package.body if package is not None else None
 
 
 def register_manifest(
@@ -231,7 +269,7 @@ def _check_permissions(manifest: dict[str, Any], context: SkillContext) -> None:
         raise AppError(403, 40302, "该 Skill 需要已登录用户身份")
     if context.role == "ADMIN":
         return
-    granted = _DEFAULT_PERMISSIONS if context.role in {"USER", "SERVICE"} else set()
+    granted = ROLE_PERMISSIONS.get(context.role, frozenset())
     missing = [item for item in manifest.get("permissions", []) if item not in granted]
     if missing:
         raise AppError(403, 40303, "没有调用该 Skill 的权限", {"missing": missing})
@@ -363,11 +401,15 @@ def list_skill_calls(skill_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
 
 
 def register_configured_skills() -> list[dict[str, Any]]:
-    """加载 manifests 目录；新增适配器与清单无需修改 Agent 核心。"""
+    """加载 packages/<skill_id>/ 下的 SKILL.md + manifest.json。
+
+    新增 Skill 只需增加一个包目录并部署对应适配器，无需修改 Agent 核心；
+    `SKILL.md` 同时作为模型可见的使用说明随注册结果提供给运行时。
+    """
+    _refresh_package_cache()
     registered: list[dict[str, Any]] = []
-    for path in sorted(_MANIFEST_DIR.glob("*.json")):
-        payload = json.loads(path.read_text(encoding="utf-8"))
+    for package in list_skill_packages():
         registered.append(
-            register_manifest(payload, owner_name="builtin", preserve_state=True)
+            register_manifest(package.manifest, owner_name="builtin", preserve_state=True)
         )
     return registered

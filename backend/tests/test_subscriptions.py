@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.core.errors import AppError
 from app.db import SessionLocal, init_db
@@ -22,6 +24,7 @@ from app.services.notifications import (
     validate_feishu_webhook,
 )
 from app.services.subscriptions import (
+    claim_delivery,
     compute_next_run,
     create_subscription,
     deliver_delivery,
@@ -252,7 +255,7 @@ def test_subscription_digest_filters_seen_and_uses_digest_prompt(monkeypatch, us
         ),
     ]
     monkeypatch.setattr(
-        "app.skills.subscription_search.search_and_ingest",
+        "app.skills.packages.subscription_search.scripts.adapter.search_and_ingest",
         lambda *args, **kwargs: SearchOutcome(
             chunks=chunks,
             mode="web",
@@ -292,6 +295,7 @@ def test_recovery_marks_interrupted_analysis_and_delivery(user) -> None:
             scheduled_at=datetime.now(timezone.utc),
             trigger_type="SCHEDULED",
             status="RUNNING",
+            active_key=str(subscription_id),
             cursor_json={"seen_document_ids": [], "document_ids": [10]},
         )
         analysis_run = SubscriptionRun(
@@ -299,6 +303,7 @@ def test_recovery_marks_interrupted_analysis_and_delivery(user) -> None:
             scheduled_at=datetime.now(timezone.utc) + timedelta(microseconds=1),
             trigger_type="MANUAL",
             status="RUNNING",
+            active_key=None,  # 迁移前遗留的 RUNNING 行（无 active_key）
             cursor_json={"seen_document_ids": [], "document_ids": []},
         )
         db.add_all([delivery_run, analysis_run])
@@ -324,8 +329,208 @@ def test_recovery_marks_interrupted_analysis_and_delivery(user) -> None:
         analysis_run = db.get(SubscriptionRun, analysis_id)
         assert delivery.status == "FAILED"
         assert delivery_run.status == "DELIVERY_FAILED"
+        assert delivery_run.active_key is None
         assert analysis_run.status == "FAILED"
+        assert analysis_run.active_key is None
         assert "进程重启" in analysis_run.error
+
+
+def test_concurrent_manual_runs_only_one_creates_workflow(monkeypatch, user) -> None:
+    subscription_id = _subscription(user)
+    entered = threading.Event()
+    release = threading.Event()
+    workflow_calls: list[int] = []
+
+    def slow_workflow(*args, **kwargs):
+        workflow_calls.append(1)
+        entered.set()
+        assert release.wait(timeout=10)
+        return _workflow_result(with_evidence=False)
+
+    monkeypatch.setattr("app.services.subscriptions.run_workflow", slow_workflow)
+    results: list[dict] = []
+
+    def first_run() -> None:
+        results.append(execute_subscription(subscription_id, user_id=user.id))
+
+    worker = threading.Thread(target=first_run)
+    worker.start()
+    assert entered.wait(timeout=10)
+
+    with pytest.raises(AppError) as conflict:
+        execute_subscription(subscription_id, user_id=user.id)
+    assert conflict.value.status_code == 409
+    assert conflict.value.code == 40902
+
+    release.set()
+    worker.join(timeout=15)
+    assert not worker.is_alive()
+    assert results[0]["status"] == "NO_CHANGE"
+    assert len(workflow_calls) == 1
+    with SessionLocal() as db:
+        runs = db.scalars(
+            select(SubscriptionRun).where(
+                SubscriptionRun.subscription_id == subscription_id
+            )
+        ).all()
+        assert len(runs) == 1
+        assert runs[0].active_key is None
+
+
+def test_active_key_unique_constraint_and_cleared_allows_next_run(
+    monkeypatch, user
+) -> None:
+    subscription_id = _subscription(user)
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        db.add(
+            SubscriptionRun(
+                subscription_id=subscription_id,
+                scheduled_at=now,
+                trigger_type="MANUAL",
+                status="RUNNING",
+                active_key=str(subscription_id),
+                cursor_json={},
+            )
+        )
+        db.commit()
+        db.add(
+            SubscriptionRun(
+                subscription_id=subscription_id,
+                scheduled_at=now + timedelta(microseconds=1),
+                trigger_type="MANUAL",
+                status="RUNNING",
+                active_key=str(subscription_id),
+                cursor_json={},
+            )
+        )
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+        # 清理直接插入的运行占坑行，改由真实执行路径验证终态清空后可再次运行。
+        rows = db.scalars(
+            select(SubscriptionRun).where(
+                SubscriptionRun.subscription_id == subscription_id
+            )
+        ).all()
+        for row in rows:
+            db.delete(row)
+        db.commit()
+
+    calls: list[int] = []
+
+    def fake_workflow(*args, **kwargs):
+        calls.append(1)
+        return _workflow_result(with_evidence=False)
+
+    monkeypatch.setattr("app.services.subscriptions.run_workflow", fake_workflow)
+    first = execute_subscription(subscription_id, user_id=user.id)
+    assert first["status"] == "NO_CHANGE"
+    with SessionLocal() as db:
+        run = db.get(SubscriptionRun, first["subscription_run_id"])
+        assert run.active_key is None
+    second = execute_subscription(subscription_id, user_id=user.id)
+    assert second["status"] == "NO_CHANGE"
+    assert len(calls) == 2
+
+    def failing_workflow(*args, **kwargs):
+        raise RuntimeError("模拟工作流异常")
+
+    monkeypatch.setattr("app.services.subscriptions.run_workflow", failing_workflow)
+    failed = execute_subscription(subscription_id, user_id=user.id)
+    assert failed["status"] == "FAILED"
+    with SessionLocal() as db:
+        run = db.get(SubscriptionRun, failed["subscription_run_id"])
+        assert run.active_key is None
+
+
+def test_concurrent_delivery_retry_sends_once(monkeypatch, user) -> None:
+    subscription_id = _subscription(user)
+    monkeypatch.setattr(
+        "app.services.subscriptions.run_workflow", lambda *args, **kwargs: _workflow_result()
+    )
+    monkeypatch.setattr(
+        "app.services.subscriptions.send_feishu",
+        lambda *args, **kwargs: (_ for _ in ()).throw(NotificationError("模拟飞书失败")),
+    )
+    failed = execute_subscription(subscription_id, user_id=user.id)
+    delivery_id = failed["delivery"]["delivery_id"]
+    assert failed["status"] == "DELIVERY_FAILED"
+
+    entered = threading.Event()
+    release = threading.Event()
+    sends: list[str] = []
+
+    def slow_send(webhook, report, secret=""):
+        sends.append(report)
+        entered.set()
+        assert release.wait(timeout=10)
+        return "ok"
+
+    monkeypatch.setattr("app.services.subscriptions.send_feishu", slow_send)
+    results: list[dict] = []
+    worker = threading.Thread(
+        target=lambda: results.append(deliver_delivery(delivery_id, user_id=user.id))
+    )
+    worker.start()
+    assert entered.wait(timeout=10)
+
+    with pytest.raises(AppError) as conflict:
+        deliver_delivery(delivery_id, user_id=user.id)
+    assert conflict.value.status_code == 409
+    assert conflict.value.code == 40903
+
+    release.set()
+    worker.join(timeout=15)
+    assert not worker.is_alive()
+    assert results[0]["status"] == "SUCCEEDED"
+    assert len(sends) == 1
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        assert delivery.status == "SUCCEEDED"
+        assert delivery.attempt_count == 2  # 首次失败 1 次 + 并发重试仅 1 次
+
+
+def test_claim_delivery_return_semantics(user) -> None:
+    subscription_id = _subscription(user)
+    with SessionLocal() as db:
+        run = SubscriptionRun(
+            subscription_id=subscription_id,
+            scheduled_at=datetime.now(timezone.utc),
+            trigger_type="MANUAL",
+            status="RUNNING",
+            active_key=str(subscription_id),
+            cursor_json={},
+        )
+        db.add(run)
+        db.flush()
+        delivery = Delivery(
+            subscription_id=subscription_id,
+            subscription_run_id=run.id,
+            channel="feishu",
+            target_masked="masked",
+            payload_json={"text": "测试报告"},
+            status="PENDING",
+            idempotency_key=f"claim-{uuid.uuid4().hex}",
+            attempt_count=0,
+        )
+        db.add(delivery)
+        db.commit()
+        delivery_id = delivery.id
+
+    assert claim_delivery(delivery_id) == "CLAIMED"
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        assert delivery.status == "SENDING"
+        assert delivery.attempt_count == 1
+    assert claim_delivery(delivery_id) == "SENDING"
+    with SessionLocal() as db:
+        delivery = db.get(Delivery, delivery_id)
+        assert delivery.attempt_count == 1  # 未取得发送权时不增加次数
+        delivery.status = "SUCCEEDED"
+        db.commit()
+    assert claim_delivery(delivery_id) == "SUCCEEDED"
+    assert claim_delivery(987654321) == "NOT_FOUND"
 
 
 def test_feishu_payload_validation_and_response(monkeypatch) -> None:

@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.agent import router as agent_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.sessions import router as sessions_router
@@ -52,7 +53,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.7.0",
+    version="0.8.0",
     description="商业资讯与客户服务的 Agent 系统 API",
     lifespan=lifespan,
 )
@@ -73,6 +74,7 @@ app.include_router(chat_router)
 app.include_router(skills_router)
 app.include_router(workflows_router)
 app.include_router(subscriptions_router)
+app.include_router(agent_router)
 
 
 @app.get("/", tags=["system"])

@@ -1,9 +1,9 @@
 {
   "skill_id": "news_search",
   "name": "商业资讯搜索",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "通过百度、360 搜索引擎爬虫检索商业资讯，可选择抓取公开网页并写入知识库。",
-  "entry": "app.skills.news_search:run",
+  "entry": "app.skills.packages.news_search.scripts.adapter:run",
   "input_schema": {
     "type": "object",
     "properties": {

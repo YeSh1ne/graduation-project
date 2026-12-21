@@ -1,0 +1,77 @@
+{
+  "skill_id": "notification_push",
+  "name": "订阅消息推送",
+  "version": "1.1.0",
+  "description": "在当前登录用户名下发送固定模板测试消息、重试失败投递或查询投递记录。不接收 Webhook、签名密钥、任意文本、渠道或接收人参数；只能操作本人的订阅与投递记录；写操作 confirm=false 时只返回预览，confirm=true 才执行；发送复用投递 CAS 与幂等键，测试消息同订阅 60 秒冷却。",
+  "entry": "app.skills.packages.notification_push.scripts.adapter:run",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "action": {"enum": ["send_test", "retry_delivery", "get_delivery"]},
+      "subscription_id": {"type": "integer", "minimum": 1},
+      "delivery_id": {"type": "integer", "minimum": 1},
+      "request_key": {"type": "string", "minLength": 8, "maxLength": 64},
+      "confirm": {"type": "boolean", "default": false}
+    },
+    "required": ["action"],
+    "additionalProperties": false,
+    "allOf": [
+      {
+        "if": {"properties": {"action": {"const": "send_test"}}, "required": ["action"]},
+        "then": {"required": ["subscription_id", "request_key"]}
+      },
+      {
+        "if": {"properties": {"action": {"const": "retry_delivery"}}, "required": ["action"]},
+        "then": {"required": ["delivery_id"]}
+      },
+      {
+        "if": {"properties": {"action": {"const": "get_delivery"}}, "required": ["action"]},
+        "then": {"required": ["delivery_id"]}
+      }
+    ]
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "status": {
+        "enum": [
+          "OK",
+          "NEED_CONFIRMATION",
+          "ALREADY_DELIVERED",
+          "IN_PROGRESS",
+          "ATTEMPT_LIMIT",
+          "RATE_LIMITED",
+          "NOT_FOUND",
+          "INVALID"
+        ]
+      },
+      "message": {"type": "string"},
+      "delivery": {"type": ["object", "null"]},
+      "preview": {"type": ["object", "null"]}
+    },
+    "required": ["status", "message", "delivery", "preview"],
+    "additionalProperties": false
+  },
+  "permissions": ["notification:push"],
+  "data_scope": "self",
+  "timeout_seconds": 30,
+  "enabled": true,
+  "examples": [
+    {
+      "arguments": {
+        "action": "send_test",
+        "subscription_id": 1,
+        "request_key": "test-feishu-001",
+        "confirm": false
+      }
+    },
+    {
+      "arguments": {
+        "action": "retry_delivery",
+        "delivery_id": 1,
+        "confirm": false
+      }
+    },
+    {"arguments": {"action": "get_delivery", "delivery_id": 1}}
+  ]
+}

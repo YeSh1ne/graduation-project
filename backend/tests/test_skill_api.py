@@ -53,7 +53,7 @@ def _admin_headers() -> dict[str, str]:
 def test_user_can_list_and_invoke_enabled_skill(client: TestClient, monkeypatch) -> None:
     headers = _user_headers(client)
     monkeypatch.setattr(
-        "app.skills.news_search.search_web",
+        "app.skills.packages.news_search.scripts.adapter.search_web",
         lambda *args, **kwargs: [
             SearchResult(
                 title="REST 离线资讯",
@@ -68,7 +68,9 @@ def test_user_can_list_and_invoke_enabled_skill(client: TestClient, monkeypatch)
     assert listing.status_code == 200, listing.text
     assert {item["skill_id"] for item in listing.json()["data"]["items"]} >= {
         "news_search",
-        "cs_faq",
+        "subscription_search",
+        "subscription_manage",
+        "notification_push",
     }
 
     response = client.post(
@@ -84,7 +86,7 @@ def test_user_can_list_and_invoke_enabled_skill(client: TestClient, monkeypatch)
 
 def test_skill_admin_routes_reject_normal_user(client: TestClient) -> None:
     headers = _user_headers(client)
-    response = client.post("/api/v1/skills/cs_faq/disable", headers=headers)
+    response = client.post("/api/v1/skills/subscription_manage/disable", headers=headers)
     assert response.status_code == 403
     assert response.json()["code"] == 40301
 
@@ -96,7 +98,7 @@ def test_admin_disable_enable_and_read_call_audit(client: TestClient, monkeypatc
     user_headers = _user_headers(client)
     admin_headers = _admin_headers()
     monkeypatch.setattr(
-        "app.skills.news_search.search_web", lambda *args, **kwargs: []
+        "app.skills.packages.news_search.scripts.adapter.search_web", lambda *args, **kwargs: []
     )
     invoked = client.post(
         "/api/v1/skills/news_search/invoke",
@@ -105,20 +107,25 @@ def test_admin_disable_enable_and_read_call_audit(client: TestClient, monkeypatc
     )
     assert invoked.status_code == 200
 
-    disabled = client.post("/api/v1/skills/cs_faq/disable", headers=admin_headers)
+    disabled = client.post(
+        "/api/v1/skills/subscription_manage/disable", headers=admin_headers
+    )
     assert disabled.status_code == 200, disabled.text
     assert disabled.json()["data"]["enabled"] is False
-    rejected = client.post(
-        "/api/v1/skills/cs_faq/invoke",
-        headers=user_headers,
-        json={"arguments": {"query": "退货"}},
-    )
-    assert rejected.status_code == 409
+    try:
+        rejected = client.post(
+            "/api/v1/skills/subscription_manage/invoke",
+            headers=user_headers,
+            json={"arguments": {"action": "list"}},
+        )
+        assert rejected.status_code == 409
+    finally:
+        enabled = client.post(
+            "/api/v1/skills/subscription_manage/enable", headers=admin_headers
+        )
+    assert enabled.status_code == 200
+    assert enabled.json()["data"]["enabled"] is True
 
     calls = client.get("/api/v1/skills/news_search/calls", headers=admin_headers)
     assert calls.status_code == 200, calls.text
     assert calls.json()["data"]["items"][0]["status"] == "OK"
-
-    enabled = client.post("/api/v1/skills/cs_faq/enable", headers=admin_headers)
-    assert enabled.status_code == 200
-    assert enabled.json()["data"]["enabled"] is True
