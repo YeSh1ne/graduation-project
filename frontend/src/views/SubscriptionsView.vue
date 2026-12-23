@@ -18,6 +18,15 @@
             </svg>
             对话工作台
           </router-link>
+          <router-link class="side-link" :to="{ name: 'account' }">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2.5" y="5.5" width="19" height="13" rx="3" />
+              <path d="M2.5 10h19" />
+              <path d="M16 15h2" />
+            </svg>
+            账户与额度
+          </router-link>
           <span class="side-link is-active" aria-current="page">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -477,12 +486,12 @@
                 <button type="button" class="preset-chip" @click="form.cronExpr = '0 18 * * *'">
                   每天 18:00
                 </button>
-                <button type="button" class="preset-chip" @click="form.cronExpr = '0 9 * * 1'">
+                <button type="button" class="preset-chip" @click="form.cronExpr = '0 9 * * 0'">
                   每周一 09:00
                 </button>
               </div>
               <small>
-                Cron 五个字段依次表示分、时、日、月、周，例如 <code>0 9 * * *</code> 是每天 09:00。
+                Cron 五个字段依次表示分、时、日、月、周（0=周一，6=周日），例如 <code>0 9 * * *</code> 是每天 09:00。
               </small>
             </div>
 
@@ -773,9 +782,9 @@ function cronLabel(expr) {
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === '*' && month === '*') {
     const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`
     if (weekday === '*') return `每天 ${time}`
-    if (/^[0-7]$/.test(weekday)) {
-      const names = ['日', '一', '二', '三', '四', '五', '六']
-      return `每周${names[Number(weekday) % 7]} ${time}`
+    if (/^[0-6]$/.test(weekday)) {
+      const names = ['一', '二', '三', '四', '五', '六', '日']
+      return `每周${names[Number(weekday)]} ${time}`
     }
   }
   return `Cron ${expr}`

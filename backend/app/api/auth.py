@@ -22,6 +22,7 @@ from app.core.security import (
 )
 from app.db.models import User
 from app.db.session import get_db
+from app.services.token_ledger import ensure_account_in_session
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -112,6 +113,9 @@ def register_user(
     )
     db.add(user)
     try:
+        db.flush()
+        # 新用户在同一事务内创建 Token 账户并写入初始赠送流水。
+        ensure_account_in_session(db, user.id)
         db.commit()
     except IntegrityError:
         db.rollback()

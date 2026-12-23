@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import uuid
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -651,6 +653,109 @@ def test_invalid_or_archived_conversation_rejected_without_run_record() -> None:
     with SessionLocal() as db:
         after = db.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.user_id == owner.id))
         assert after == before
+
+
+def test_agent_corrects_daily_time_to_cron_before_confirmation(monkeypatch) -> None:
+    """模型把“每天早上9点”误写成 interval 1d 时，Runtime 需纠偏为 cron 0 9 * * *。"""
+    user = _user()
+    source_id = _subscription(user)
+    _mock_llm(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "action": "tool",
+                    "tool": "subscription_manage",
+                    "arguments": {
+                        "action": "create",
+                        "name": "新能源汽车行业动态订阅",
+                        "query": "新能源汽车行业最新动态",
+                        "schedule_type": "interval",
+                        "schedule_expr": "1d",
+                        "timezone": "Asia/Shanghai",
+                        "copy_delivery_from_subscription_id": source_id,
+                        "request_key": "agent-nev-9am-001",
+                        "confirm": True,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        ],
+    )
+    result = run_agent(
+        "帮我创建一个关于新能源汽车行业动态的订阅，每天早上9点推送。",
+        user,
+    )
+    assert result["status"] == "WAITING_CONFIRMATION"
+    pending = result["state"]["pending"]
+    assert pending["arguments"]["schedule_type"] == "cron"
+    assert pending["arguments"]["schedule_expr"] == "0 9 * * *"
+    assert pending["preview"]["schedule_type"] == "cron"
+    assert pending["preview"]["schedule_expr"] == "0 9 * * *"
+    assert pending["preview"]["schedule_label"] == "每天 09:00"
+    assert "每天 09:00" in result["state"]["answer"]
+    with SessionLocal() as db:
+        assert db.scalar(
+            select(func.count()).select_from(Subscription).where(Subscription.user_id == user.id)
+        ) == 1
+
+    confirmed = run_agent("确认", user, conversation_id=result["conversation_id"])
+    assert confirmed["status"] == "SUCCEEDED"
+    assert "已确认执行" in confirmed["state"]["answer"]
+    assert "每天 09:00" in confirmed["state"]["answer"]
+    step = confirmed["state"]["steps"][0]
+    with SessionLocal() as db:
+        created = db.get(Subscription, step["subscription_id"])
+        assert created is not None
+        assert created.schedule_type == "cron"
+        assert created.schedule_expr == "0 9 * * *"
+        next_run = created.next_run_at
+        if next_run.tzinfo is None:
+            next_run = next_run.replace(tzinfo=timezone.utc)
+        local_next = next_run.astimezone(ZoneInfo("Asia/Shanghai"))
+        assert (local_next.hour, local_next.minute) == (9, 0)
+        assert local_next > datetime.now(timezone.utc)
+
+
+def test_agent_corrects_updated_schedule_time(monkeypatch) -> None:
+    user = _user()
+    subscription_id = _subscription(user)
+    _mock_llm(
+        monkeypatch,
+        [
+            json.dumps(
+                {
+                    "action": "tool",
+                    "tool": "subscription_manage",
+                    "arguments": {
+                        "action": "update",
+                        "subscription_id": subscription_id,
+                        "schedule_type": "interval",
+                        "schedule_expr": "1d",
+                        "confirm": True,
+                    },
+                },
+                ensure_ascii=False,
+            )
+        ],
+    )
+    result = run_agent(
+        "把这条订阅的推送时间改成每天早上9点。",
+        user,
+    )
+    assert result["status"] == "WAITING_CONFIRMATION"
+    pending = result["state"]["pending"]
+    assert pending["arguments"]["schedule_type"] == "cron"
+    assert pending["arguments"]["schedule_expr"] == "0 9 * * *"
+    assert pending["preview"]["schedule_label"] == "每天 09:00"
+
+    confirmed = run_agent("确认", user, conversation_id=result["conversation_id"])
+    assert confirmed["status"] == "SUCCEEDED"
+    with SessionLocal() as db:
+        row = db.get(Subscription, subscription_id)
+        assert row is not None
+        assert row.schedule_type == "cron"
+        assert row.schedule_expr == "0 9 * * *"
 
 
 def test_get_agent_run_admin_can_read_other_users_run() -> None:

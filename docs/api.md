@@ -1,11 +1,11 @@
 # 接口约定（REST / SSE / MCP）
 
-> 版本：v1.12　日期：2026-12-21  
-> 当前调整：订阅管理新增**彻底删除**能力（`DELETE /api/v1/subscriptions/{id}` 删除订阅及运行/投递记录；`POST /api/v1/subscriptions/{id}/disable` 仅停用），`subscription_manage` 升至 `1.2.0`（新增 `delete` 动作，确认门保护），前端订阅页新增“删除”按钮；保留 P2 Agent 多步工具循环、`agent_runs`、写操作确认门与前端智能体模式，以及 2026-12-21 的智能体实测修复（可选 `null` 清理、写失败防假成功、SKILL.md 裸 action 示例兼容）  
+> 版本：v1.13　日期：2026-12-22  
+> 当前调整：新增 **Token 账本与额度控制**（`/account/balance`、`/account/ledger`、`/admin/recharge`、`/admin/accounts`、`/admin/ledger`、`/admin/accounts/{user_id}/reconcile`；聊天、工作流与智能体调用已接入预扣/结算/回滚，余额不足返回 HTTP 429 / code 42902，前端新增 `/account` 页面，详见 2.9 与 `handoff.md` 第 27 节）；保留 `subscription_manage 1.3.0` 中文固定时刻调度纠偏与订阅彻底删除能力  
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
-> 实现状态（2026-12-20）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry（内置 `news_search 1.0.0`、`subscription_search 1.0.1`、`subscription_manage 1.0.0`、`notification_push 1.0.0`，`cs_faq` 已删除）、独立非流式的 `business_news 1.1.0` 商业资讯工作流、`subscription_digest 1.1.0` 订阅摘要后端 MVP，以及 **P2 Agent Runtime（`/api/v1/agent/run`、`/api/v1/agent-runs*`、`agent_runs` 表、规则意图路由、最多 6 轮工具循环与写操作确认门）**。订阅部分包含三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录、失败重投、活动运行占坑（`active_key`）与投递 CAS（`claim_delivery`）；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行与重启恢复等脱敏证据仍需按 `docs/handoff.md` 归档；前端订阅页已实现（`/subscriptions`），聊天页新增默认关闭的“智能体模式”开关，关闭时保持原 SSE 行为。知识库只保留通用搜索按需入库资料（2026-12-20：清理种子后 35 篇文档 / 85 个切片，随后随真实对话与测试运行自然增长，当前校验为 49 篇 / 137 个切片，以实际查询为准），固定来源种子批次已移除。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；**百度、360 与平台检索都没有可用结果（搜索为空、全部引擎失败或抓取后没有可入库片段）时，非商品问题降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词匹配文章、入库后再限定新文档回查（来源“中国新闻网（站内检索）”/“钛媒体（站内检索）”，`tool_calls` 记录 `fixed_site_search`）；两个固定站点也无匹配结果或搜索被禁用时，`tool_calls` 保留失败状态并由 Prompt 告知模型回答“检索暂时失败”，不伪装成“没有相关资料”；商品/价格问题不走该降级；**原聊天接口 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流与 `/agent/run` 返回真实 `run_id`。当前仍无额度/Redis，其余接口为后续目标。
+> 实现状态（2026-12-22）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry（内置 `news_search 1.0.0`、`subscription_search 1.0.1`、`subscription_manage 1.0.0`、`notification_push 1.0.0`，`cs_faq` 已删除）、独立非流式的 `business_news 1.1.0` 商业资讯工作流、`subscription_digest 1.1.0` 订阅摘要后端 MVP，以及 **P2 Agent Runtime（`/api/v1/agent/run`、`/api/v1/agent-runs*`、`agent_runs` 表、规则意图路由、最多 6 轮工具循环与写操作确认门）**。订阅部分包含三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录、失败重投、活动运行占坑（`active_key`）与投递 CAS（`claim_delivery`）；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行与重启恢复等脱敏证据仍需按 `docs/handoff.md` 归档；前端订阅页已实现（`/subscriptions`），聊天页新增默认关闭的“智能体模式”开关，关闭时保持原 SSE 行为。知识库只保留通用搜索按需入库资料（2026-12-20：清理种子后 35 篇文档 / 85 个切片，随后随真实对话与测试运行自然增长，当前校验为 49 篇 / 137 个切片，以实际查询为准），固定来源种子批次已移除。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；**百度、360 与平台检索都没有可用结果（搜索为空、全部引擎失败或抓取后没有可入库片段）时，非商品问题降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词匹配文章、入库后再限定新文档回查（来源“中国新闻网（站内检索）”/“钛媒体（站内检索）”，`tool_calls` 记录 `fixed_site_search`）；两个固定站点也无匹配结果或搜索被禁用时，`tool_calls` 保留失败状态并由 Prompt 告知模型回答“检索暂时失败”，不伪装成“没有相关资料”；商品/价格问题不走该降级；**原聊天接口 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流与 `/agent/run` 返回真实 `run_id`。已实现 SQLite/MySQL 事务版 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，含预扣、结算、回滚、管理员模拟充值、对账；聊天 SSE、工作流 LLM 节点、Agent 工具循环已接入；余额不足返回 HTTP 429 / code 42902；前端新增 `/account` 页面），Redis Lua 预扣与 API 级 42901 限流仍为后续目标。
 
 ## 1. 通用约定
 
@@ -413,7 +413,7 @@ Content-Type: application/json
 
 ### 2.7 商业订阅与第三方投递（后端 MVP 与前端订阅页已实现；真实脱敏证据待归档）
 
-> 状态（2026-12-20）：订阅摘要推送后端 MVP 已实现，接口、模型和服务位于 `backend/app/api/subscriptions.py`、`backend/app/services/subscriptions.py`、`backend/app/scheduler.py`。当前仅支持 `topic_type=NEWS` 与 `delivery_channel=feishu`，调度器只允许单后端实例运行。用户已口头确认真实飞书/调度验收；`SCHEDULED` 运行、重启恢复与失败只重投的脱敏证据仍需按 `docs/handoff.md` 第 16.2.2 节归档。前端订阅页已实现于 `frontend/src/views/SubscriptionsView.vue`，覆盖创建、编辑、启停、删除、立即执行、运行/投递记录与失败重投；`subscription_manage 1.2.0` / `notification_push 1.1.0` Skill 已实现（见 2.5 节），并已通过 P2 Agent 智能体模式接入对话（见 2.8 节）。
+> 状态（2026-12-22）：订阅摘要推送后端 MVP 已实现，接口、模型和服务位于 `backend/app/api/subscriptions.py`、`backend/app/services/subscriptions.py`、`backend/app/scheduler.py`。当前仅支持 `topic_type=NEWS` 与 `delivery_channel=feishu`，调度器只允许单后端实例运行。用户已口头确认真实飞书/调度验收；`SCHEDULED` 运行、重启恢复与失败只重投的脱敏证据仍需按 `docs/handoff.md` 第 16.2.2 节归档。前端订阅页已实现于 `frontend/src/views/SubscriptionsView.vue`，覆盖创建、编辑、启停、删除、立即执行、运行/投递记录与失败重投；`subscription_manage 1.3.0` / `notification_push 1.1.0` Skill 已实现（见 2.5 节），并已通过 P2 Agent 智能体模式接入对话（见 2.8 节）；Cron 星期字段按 APScheduler 语义 `0=周一…6=周日`。
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -481,18 +481,50 @@ Content-Type: application/json
 - 会话落库：`SUCCEEDED / WAITING_CONFIRMATION / MAX_ROUNDS` 写入本轮 user/assistant 消息，助手消息 `tool_calls` 记录 `tool=agent`、`agent_run_id`、`intent`、`status`、步骤摘要、`workflow_run_id`、`subscription_id`、`delivery_id` 与待确认 `pending`（仅掩码）；`FAILED` 不写半截消息。
 - 他人读取或记录不存在返回 `404 / 40409`；ADMIN 可按 ID 读取任意用户的运行记录。
 
-### 2.9 额度与账本
+### 2.9 额度与账本（已实现，2026-12-22）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
-| `GET` | `/account/balance` | USER | 余额与冻结额度 |
-| `GET` | `/account/ledger` | USER | 自己的 Token 流水（分页） |
-| `POST` | `/admin/recharge` | ADMIN | 模拟充值入账 |
+| `GET` | `/api/v1/account/balance` | USER | 余额、冻结额度与总额度 |
+| `GET` | `/api/v1/account/ledger` | USER | 自己的 Token 流水（分页、可选 `biz_type`） |
+| `POST` | `/api/v1/admin/recharge` | ADMIN | 模拟充值入账（幂等） |
+| `GET` | `/api/v1/admin/accounts` | ADMIN | 账户列表（分页，含 username/role） |
+| `GET` | `/api/v1/admin/ledger?user_id=` | ADMIN | 按用户查看 Token 流水（分页） |
+| `GET` | `/api/v1/admin/accounts/{user_id}/reconcile` | ADMIN | 单用户对账：流水累计/余额/冻结/活动预扣 |
 
 余额返回：
 
 ```json
-{ "balance": 198000, "frozen": 2000, "updated_at": "2026-12-15T13:00:00+08:00" }
+{
+  "user_id": 1,
+  "balance": 99940,
+  "frozen": 0,
+  "total": 99940,
+  "updated_at": "2026-12-22T13:00:00+00:00"
+}
+```
+
+流水返回：
+
+```json
+{
+  "items": [
+    {
+      "id": 2,
+      "user_id": 1,
+      "biz_type": "SETTLE",
+      "biz_id": "trace-id",
+      "delta": 5060,
+      "balance_after": 99940,
+      "idempotency_key": "settle:1",
+      "remark": "结算实际消耗 60，退回 5060",
+      "created_at": "2026-12-22T13:00:00+00:00"
+    }
+  ],
+  "total": 2,
+  "page": 1,
+  "page_size": 20
+}
 ```
 
 模拟充值请求：
@@ -505,6 +537,12 @@ Content-Type: application/json
   "remark": "管理员模拟充值"
 }
 ```
+
+- 同一 `idempotency_key` 重复提交返回同一结果并带 `idempotent: true`，不重复入账；同键不同金额/用户返回 `409 / 40902`；用户不存在返回 `404 / 40408`；非 ADMIN 调用管理端接口返回 `403 / 40301`。
+- 充值成功返回 `{account, ledger, idempotent}`；账户规则与预扣/结算/回滚口径见 `docs/handoff.md` 第 27 节。
+- 新用户注册自动赠送初始额度（默认 `100000`，配置项 `INITIAL_TOKEN_GRANT`）；老用户首次访问账户或发起 LLM 调用时自动补建账户并赠送。
+- 单次 LLM 调用预扣 `LLM_NUM_CTX + LLM_MAX_TOKENS`（默认 5120），完成后按实际 `prompt_tokens + completion_tokens` 结算；失败/取消且没有 usage 时整笔回滚。
+- 聊天 `/chat/stream` 在检索与创建消息前预扣；余额不足返回 HTTP `429 + code=42902`，`data={balance, required}`，不创建会话/消息。工作流在创建运行前预检余额，不足返回 `429 / 42902`；Agent 工具循环余额不足时运行状态为 `FAILED` 并在回答中说明。
 
 ### 2.10 管理端日志（建议）
 

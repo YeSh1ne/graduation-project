@@ -1,8 +1,8 @@
 # 项目交接文档
 
 > 项目：商业资讯与客户服务的 Agent 系统  
-> 更新日期：2026-12-21  
-> 本次主题：**订阅彻底删除功能（`DELETE /api/v1/subscriptions/{id}` 级联删除订阅+运行+投递记录、新增 `/disable` 停用接口、`subscription_manage 1.2.0` 的 `delete` 动作与确认门、前端删除按钮与二次确认，第 25 节）**；保留同日的智能体模式实测修复（可选 `null` 清理、写失败防假成功、SKILL.md 裸 action 示例兼容，第 23、24 节）、P2 Agent 多步工具循环与 Skill 包规范对齐（`packages/<skill_id>/SKILL.md + manifest.json + scripts/adapter.py`，第 20～22 节）、P1 Skill 封装与 `cs_faq` 删除，以及 P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
+> 更新日期：2026-12-22  
+> 本次主题：**Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds` 三张表，原子预扣 → 按实际 usage 结算 → 失败/取消回滚 → 管理员模拟充值 → 对账；聊天 SSE、工作流 LLM 节点与 Agent 工具循环全部接入；余额不足返回 HTTP 429 / code 42902；前端新增“账户与额度”页与管理员模拟充值面板，第 27 节）**；保留 2026-12-22 的智能体订阅调度时间纠偏（`subscription_manage 1.3.0`，第 26 节）、2026-12-21 的订阅彻底删除功能（第 25 节）、智能体模式实测修复（第 23、24 节）、P2 Agent 多步工具循环与 Skill 包规范对齐（第 20～22 节）、P1 Skill 封装与 `cs_faq` 删除，以及 P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
@@ -29,7 +29,13 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-21 订阅彻底删除功能（第 25 节）：订阅此前只有“停用”没有删除，测试/废弃订阅会持续累积。新增 `app/services/subscriptions.py::delete_subscription`，在同一事务内删除订阅及其全部 `deliveries`、`subscription_runs` 记录；若存在 `RUNNING` 运行或 `SENDING` 投递则返回 409 拒绝删除。REST 原 `DELETE /subscriptions/{id}` 由“停用”改为彻底删除，新增 `POST /subscriptions/{id}/disable` 保留停用语义；`subscription_manage` 升至 `1.2.0`，新增受确认门保护的 `delete` 动作（`confirm=false` 只返回预览，`confirm=true` 才删除），Agent Runtime 将 `delete` 纳入 `WRITE_ACTIONS`；前端订阅卡片新增“删除”按钮、二次确认和不可恢复提示，停用改调 `/disable`。后端全量 **`166 passed in 30.71s`**，`compileall` 与前端 `npm run build` 通过；用户需重启后端和前端 dev server（或使用新构建）后使用。
 
+2026-12-22 智能体订阅调度时间修复（第 26 节）：用户反馈在智能体模式提出“每天早上 9 点推送”，确认创建后实际运行时间却是对话时间。核查开发库 `agent_runs` id=6/7 与 `subscriptions` id=4：模型把请求翻译成 `schedule_type="interval"`、`schedule_expr="1d"`，`next_run_at` 被计算为对话时间 + 1 天（2026-12-23 04:55 UTC / 12:55 CST）；用户随后在订阅页手动改成 `cron` `0 9 * * *`。修复：新增 `backend/app/services/schedule.py` 解析常见中文固定时刻，Agent Runtime 在 `subscription_manage create/update` 执行前确定性纠偏为 Cron；`subscription_manage` 升至 **1.3.0**，manifest Schema 描述与 `SKILL.md` 明确 `interval` 与 `cron` 的边界并新增“每天早上 9 点”示例；预览与确认结果显示中文计划（如“每天 09:00”）；同时修正前端“每周一”预设和星期显示为 APScheduler 语义（0=周一、6=周日）。后端全量 **`184 passed in 33.88s`**，`compileall` 与 `npm run build` 通过；当前本机 Ollama 未启动，未做真实模型/浏览器复测，需重启后端后复测。
+
+2026-12-22 Token 账本与额度控制（第 27 节）：新增 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `backend/app/services/token_ledger.py`（条件 UPDATE 原子预扣、按实际 usage 多退少补、失败/取消整笔回滚、管理员模拟充值幂等、流水/余额/活动预扣对账）；新用户注册赠送 `INITIAL_TOKEN_GRANT=100000`，单次 LLM 调用按 `llm_num_ctx + llm_max_tokens`（默认 5120）保守预扣。接入 `/chat/stream`（进入检索和创建消息前预扣，余额不足 HTTP 429 / code 42902，不产生消息；正常结束结算，模型失败/取消且无 usage 时回滚）、工作流 `llm` 节点（创建运行前预检余额，调用前后预扣/结算/回滚）与 Agent 工具循环每次 LLM 调用。新增 `GET /api/v1/account/balance`、`GET /api/v1/account/ledger`、`POST /api/v1/admin/recharge`、`GET /api/v1/admin/accounts`、`GET /api/v1/admin/ledger`、`GET /api/v1/admin/accounts/{user_id}/reconcile`；前端新增 `/account`“账户与额度”页，普通用户查看余额/冻结/流水，ADMIN 可模拟充值、查看用户流水并一键对账。新增 `backend/tests/test_token_ledger.py` 9 项（含 12 线程并发预扣不透支、幂等、回滚、429 不落消息、工作流/Agent 扣费），后端全量 **`193 passed in 42.26s`**，`compileall` 与前端 `npm run build` 通过；Redis Lua 预扣/限流与 MySQL 迁移验收仍未实现。
+
 最近实际验证结果（按时间顺序）：
+- 2026-12-22 Token 账本与额度控制后复测：`pytest -q` 为 **`193 passed in 42.26s`**（新增 `test_token_ledger.py` 9 项）；`compileall -q app` 通过；前端 `npm run build` 通过（新增 `AccountView` 页面与聊天/订阅页导航入口）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。验证均为离线替身与临时 SQLite，未在真实 Ollama/浏览器/开发库上执行充值或扣费验收。
+- 2026-12-22 智能体订阅调度时间修复后复测：`pytest -q` 为 **`184 passed in 33.88s`**（新增 `test_schedule_parser.py` 16 项与 Agent Runtime 调度纠偏 2 项，Agent 专项 19 项）；`compileall -q app` 通过；前端 `npm run build` 通过；开发库已注册 `subscription_manage 1.3.0`，当前订阅为 id=3“小米公司信息追踪”（`interval/1d`）与 id=4“新能源汽车行业动态订阅”（`cron/0 9 * * *`，用户手动修正），均属于 user_id=2；本机 Ollama `127.0.0.1:11434` 拒绝连接，真实模型复测未执行。
 - 2026-12-21 订阅删除功能复测：`pytest -q` 为 **`166 passed in 30.71s`**（新增 REST 级联删除断言、P1 Skill 删除确认/越权/级联清理 1 项、Agent Runtime 删除确认门 1 项；P1 专项 13 项、Agent 专项 17 项）；`compileall -q app` 通过；前端 `npm run build` 通过；`data/logs/mcp_audit.jsonl` 已恢复。开发库启动后已注册 `subscription_manage 1.2.0`，现有订阅为 id=1/2/3（user_id=2）。
 - 2026-12-21 智能体格式异常修复后复测：`pytest -q` 为 **`164 passed in 26.71s`**（Agent Runtime 专项 16 项，新增裸 action 示例反推与无工具调用禁称已创建 2 项用例）；`compileall -q app` 通过；真实 Ollama（`qwen3.5:9b`，完整 SKILL.md 注入）单次调用返回的裸 `{"action":"create",...}` 经 `_call_llm_json` 正确解析为 `subscription_manage` 工具调用；`data/logs/mcp_audit.jsonl` 已恢复。未做重启后浏览器端到端点击复测。
 - 2026-12-21 智能体实测修复后复测：`pytest -q` 为 **`162 passed in 31.77s`**（Agent Runtime 专项由 12 项增至 14 项：新增可选 `null` 清理并进入待确认预览、写操作无效后禁止声称成功，调整工具超时用例期望为 `FAILED`）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 已恢复。未执行真实重启后的浏览器端到端复测。
@@ -62,25 +68,25 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 通用搜索 | 已缩减为纯爬虫 | 只保留百度/360 搜索引擎爬虫，百度优先、360 兜底；无搜索 API 或元搜索提供方 |
 | 网页抓取 | 已完成第一版 | 普通 HTTP、公开地址检查、robots、正文抽取、原始快照；可回退无头浏览器与达标搜索摘要 |
 | 电商平台适配 | 已完成公开搜索版 | 京东、淘宝/天猫、拼多多选择与商品 URL 过滤；不等于官方实时商品数据接口 |
-| 认证与会话 | 已完成第一版 | JWT 注册、登录、me；会话列表、新建、详情、重命名、归档、消息分页；按用户隔离 |
-| 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，最近 6 条基础历史进入模型，检索与工具摘要写入消息 `tool_calls` |
+| 认证与会话 | 已完成第一版 | JWT 注册、登录、me；会话列表、新建、详情、重命名、归档、消息分页；按用户隔离；注册时同事务创建 Token 账户并发放初始额度（`INITIAL_TOKEN_GRANT` 默认 100000） |
+| 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，最近 6 条基础历史进入模型，检索与工具摘要写入消息 `tool_calls`；进入检索/创建消息前预扣 Token，余额不足返回 429/42902 且不落消息；正常结束按实际 usage 结算，失败/取消无 usage 时回滚预扣（第 27 节） |
 | MCP | 最小版本已完成 | 同进程 `/mcp`；API Key、限流、审计；`skill_list`、`skill_invoke` 动态 Skill 入口；`skill_list` 只返回 `data_scope != "self"` 且 `SERVICE` 有权限的 Skill（当前 `news_search`、`subscription_search`），不暴露订阅管理与消息推送 |
-| 前端 | 登录、聊天与订阅页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；生产构建通过 |
+| 前端 | 登录、聊天、订阅与账户页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；新增 `/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水与对账面板；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成（2026-12-20 权限升级、包规范对齐与适配器迁入） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 启动校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；REST/MCP 已接入，审计可关联工作流 `run_id`；`USER`：`news:search/subscription:manage/notification:push`，`SERVICE`：`news:search`，`ADMIN` 全部。详见第 21、22 节 |
-| 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.2.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.2.0` 新增 `delete` 动作，确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
-| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21 修复实测问题，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常，详见第 20、23、24 节 |
+| 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
+| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26 节 |
 | 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
 | 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
 | 竞品工作流 | MVP 实施设计已细化，代码未实现 | 下一条为 `competitor_analysis`；2～4 实体、默认 3 维度、最多 12 次搜索、证据矩阵和专用 Prompt；当前工作流总数已达到 2 条（`business_news` + `subscription_digest`），但竞品分析本身仍未实现 |
 | 渠道工作流 | 初步设计，代码未实现 | 竞品完成后扩展 `channel_analysis` |
 | 订阅摘要工作流 | `1.1.0` 已实现（离线验证） | `subscription_search` → `has_new_evidence` → `subscription_digest_v1` / `no_change`；无新增证据时 `NO_CHANGE`，不调用模型、不推送；成功推进已推送文档游标。实际文件与库中为 `1.1.0`，比 12-19 交接文本所写 `1.0.0` 多出 `lookback_days` 时效过滤（库内 `workflow_runs` 同时有 1.0.0 与 1.1.0 历史记录） |
-| 商业订阅与定时调度 | 后端 MVP 已实现（离线验证；用户口头确认真实验收） | 订阅 CRUD、启停、彻底删除（级联清理运行/投递记录，执行中拒绝）、interval/cron、时区、手动执行、15 秒数据库轮询、运行与投递记录、增量游标、失败重投、`active_key` 并发占坑与 `subscriptions.request_key` 幂等迁移；当前单实例、仅 `NEWS` 主题。库内 4 次运行均为 `MANUAL`（1 `SUCCEEDED`、3 `NO_CHANGE`），尚无 `SCHEDULED` 真实记录；现有 3 条用户订阅（id=1/2/3，user_id=2）。`subscription_manage`/`notification_push` 已封装为 Skill 并经 P2 Agent 智能体模式接入对话；前端支持停用与彻底删除 |
+| 商业订阅与定时调度 | 后端 MVP 已实现（离线验证；用户口头确认真实验收） | 订阅 CRUD、启停、彻底删除（级联清理运行/投递记录，执行中拒绝）、interval/cron、时区、手动执行、15 秒数据库轮询、运行与投递记录、增量游标、失败重投、`active_key` 并发占坑与 `subscriptions.request_key` 幂等迁移；当前单实例、仅 `NEWS` 主题。库内历史运行均为 `MANUAL`，尚无 `SCHEDULED` 真实记录；当前开发库订阅为 id=3“小米公司信息追踪”（`interval/1d`）与 id=4“新能源汽车行业动态订阅”（`cron/0 9 * * *`，用户手动修正），均属于 user_id=2。`subscription_manage`/`notification_push` 已封装为 Skill 并经 P2 Agent 智能体模式接入对话；前端支持停用与彻底删除 |
 | 第三方消息推送 | 飞书适配器已实现（离线验证；用户口头确认真实验收） | 飞书自定义机器人 Webhook、纯文本、签名校验、Fernet 加密与掩码、投递失败重试、`claim_delivery` CAS、测试消息固定模板 + 60 秒冷却；库内存在 1 条 2026-12-19 19:13 CST 手动投递 `SUCCEEDED` 记录（`attempt_count=3`、`response_summary=success`、目标掩码 `****oken`）；脱敏证据待归档；钉钉/企业微信未实现 |
 | 传统售后客服 | 移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
-| 额度与 Redis | 尚未实现 | Token 余额、流水、预扣/结算/回滚、并发一致性与 429 限流待做 |
-| 管理后台 | 尚未实现 | Skill、工作流、账本管理页待做 |
+| 额度与 Redis | Token 账本已实现（数据库事务版）；Redis 预扣/限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `services/token_ledger.py`：条件 UPDATE 原子预扣、按实际 usage 结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣 `llm_num_ctx + llm_max_tokens`；已接入聊天 SSE、工作流 LLM 节点与 Agent 工具循环；新增 `/account/balance` 等 6 个接口与前端账户页。Redis Lua 预扣、API 级 42901 限流、MySQL 迁移压测仍待做（第 27 节） |
+| 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账；独立 Skill/工作流管理页尚未实现，仍可通过现有 REST 接口管理 |
 | 正式评测 | 尚未开始建集 | 需要 150～200 题及 E1～E6 实验记录；当前示例数据只是离线 fixture |
 | 最终部署 | 未完成新机器验收 | 当前开发环境不依赖 MySQL/Redis/Docker；最终仍需按范围文档验证 |
 
@@ -1475,3 +1481,94 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 前端：`npm run build` 通过（`SubscriptionsView` 新 bundle 含删除按钮）。
 - 开发库启动/测试后已注册 `subscription_manage 1.2.0`，当前订阅 id=1/2/3 属于 user_id=2（其中 id=3 为“小米公司信息追踪”，已启用）。
 - 待办：用户重启后端（以及前端 dev server 或刷新构建产物）后在订阅页点击“删除”复测；未做浏览器端到端点击删除实测。通过智能体删除时会先出现待确认预览，确认后才删除。
+
+## 26. 2026-12-22 智能体订阅调度时间纠偏
+
+### 26.1 问题与根因
+
+- 现象：用户在智能体模式输入“帮我创建一个关于新能源汽车行业动态的订阅，每天早上9点推送。”，确认创建后，订阅实际下次运行时间落在对话时刻，而不是次日 09:00。
+- 数据核查：`agent_runs` id=6（待确认）与 id=7（确认执行）中，模型实际调用 `subscription_manage create` 的参数为 `schedule_type="interval"`、`schedule_expr="1d"`；`agent_runs` id=7 的 `result_summary` 显示 `next_run_at=2026-12-23T04:55:54.917677+00:00`（北京时间 12:55），即对话时间 + 1 天。用户在 2026-12-22 05:00 UTC 于订阅页把 id=4 手动改成 `cron` `0 9 * * *`，`next_run_at` 才变为 `2026-12-23 01:00:00 UTC`（北京时间 09:00）。
+- 根因有两层：
+  1. `schedule_type` 只有 `interval/cron` 枚举，`SKILL.md` 与 manifest 示例只演示了 `interval`/`1d`，没有说明“每天固定几点必须用 Cron”，9B 模型照示例把“每天早上 9 点”翻译成了间隔 1 天。
+  2. 前端与后端对 Cron 星期字段语义不一致：APScheduler 的 `from_crontab` 使用 `0=周一…6=周日`，而前端预设“每周一 09:00”写成 `0 9 * * 1` 且 `cronLabel` 按“0=周日”显示，会把周一（实际周二）显示成周一。
+
+### 26.2 实现内容
+
+- 新增 `backend/app/services/schedule.py`：
+  - `extract_schedule_from_text(text)` 解析常见中文固定时刻：每天/每日、每周几、每月几号；支持上午/下午/晚上/凌晨、`9点`/`9点30分`/`9点半`/`09:30` 与简单中文数字；输出 `("cron", "<分> <时> <日> <月> <周>")`，星期按 APScheduler 语义 `0=周一…6=周日`；同一句出现多个时刻、或只是“每隔 30 分钟”/没有明确固定时刻时返回 `None`，不做猜测。
+  - `format_schedule(schedule_type, schedule_expr)` 生成“每天 09:00”“每周一 09:00”“每 1 天”等中文说明。
+- Agent Runtime `backend/app/agent/runtime.py`：
+  - 系统 Prompt 增加规则：指定每天/每周/每月具体时刻时必须使用 `schedule_type="cron"` 与五字段表达式；“每天早上 9 点”禁止写成 `interval/1d`；只有“每隔 N 分钟/小时/天”才用 interval。
+  - 在 `subscription_manage` 的 `create/update` 调用交给 Skill 校验前，用 `extract_schedule_from_text(message)` 对当前用户消息做确定性纠偏并覆盖模型给出的 `schedule_type/schedule_expr`；纠偏后的参数进入预览、待确认 `pending`、审计步骤与最终落库，用户确认时重放同一份纠偏后参数。
+- `subscription_manage` 升至 **1.3.0**：
+  - `manifest.json` 为 `schedule_type`、`schedule_expr`、`timezone` 增加字段说明与 Cron 样例；创建示例改为“政策资讯日报 / `cron` / `0 9 * * *`”，另保留固定间隔示例。
+  - `SKILL.md` 新增“调度表达式（重要）”章节与正反例，明确 `interval 1d` 与“每天 09:00”的区别。
+  - `scripts/adapter.py`：创建/修改预览增加 `schedule_label`，确认提示与成功消息显示中文计划（如“订阅已创建：每天 09:00（Asia/Shanghai）”）。
+- 前端 `frontend/src/views/SubscriptionsView.vue`：修正“每周一 09:00”预设为 `0 9 * * 0`，`cronLabel` 改为 `0=周一…6=周日`，并在 Cron 输入提示中注明星期语义。
+
+### 26.3 验证与待办
+
+- 新增 `backend/tests/test_schedule_parser.py` 16 项：覆盖每天 9 点、上午 9 点 30 分、晚上 8 点/8 点半、中文数字“九点”、`09:05`、每周一/周日、每月 1 号、无明确时刻/多个时刻不猜测、每周一 Cron 实际触发在周一，以及中文标签格式化。
+- 更新 `backend/tests/test_agent_runtime.py`（19 项）：新增“模型返回 interval/1d 但用户说每天早上 9 点”的创建纠偏用例（断言待确认预览、确认后数据库配置与 `next_run_at` 的北京时间 09:00，且结果消息含“每天 09:00”）和 update 纠偏用例。
+- 后端全量：`pytest -q` → **`184 passed in 33.88s`**；`compileall -q app` 通过；前端 `npm run build` 通过；开发库已按启动流程注册 `subscription_manage 1.3.0`。
+- 验证边界：本机 Ollama `127.0.0.1:11434` 当前未启动，未重跑真实模型与浏览器端到端复测；待用户重启后端（及前端 dev server/刷新构建）后用同一句话复测，预期预览直接显示“每天 09:00（Asia/Shanghai）”，确认后 `next_run_at` 为下一个北京时间 09:00。
+- 已知边界：解析器覆盖常见单时刻中文表达，不解析“工作日”“每隔 N 天”以外的复杂自然语言；多条不同时刻的复杂要求会返回 `None` 交由模型/用户澄清。历史已按 `interval/1d` 创建的订阅（如 id=3）不会自动改写，需在订阅页或通过智能体 update 调整。
+
+## 27. 2026-12-22 Token 账本与额度控制
+
+### 27.1 背景与目标
+
+`docs/scope.md` 平台基础要求 Token 余额/流水、预扣/结算/回滚、并发下余额不为负、预扣失败可回滚、账本与余额可对账，且 E4 实验必做；此前只有 `messages.prompt_tokens/completion_tokens` 记录，没有账户余额、账单流水与调用前额度门。本轮按“先继续开发功能完善功能”的要求实现 SQLite 事务版的完整 Token 账本与用户端/管理端页面；Redis Lua 预扣与 API 限流不在本轮范围。
+
+### 27.2 数据模型与账本口径
+
+- `token_accounts`（`backend/app/db/models.py`）：`user_id` 唯一、`balance`（可用余额）、`frozen`（预扣中的冻结额度）、`updated_at`。
+- `token_ledger`：`user_id`、`biz_type`（`GRANT` / `RECHARGE` / `HOLD` / `SETTLE` / `REFUND`）、`biz_id`、`delta`、`balance_after`、唯一 `idempotency_key`、`remark`、`created_at`。
+- `token_holds`：`user_id`、`amount`（预扣额）、`actual_tokens`、`status`（`HELD` / `SETTLED` / `REFUNDED`）、`biz_type`、`biz_id`、唯一 `idempotency_key`、时间戳。
+- 账本口径：流水 `delta` 之和始终等于 `token_accounts.balance`；`frozen` 始终等于全部 `HELD` 预扣 `amount` 之和。预扣 `balance -= amount, frozen += amount`，流水 `HOLD -amount`；结算时 `frozen -= amount`，`actual <= amount` 退回差额 `amount - actual`，流水 `SETTLE +(amount - actual)`，`actual > amount` 从可用余额补扣，流水 `SETTLE -extra`；回滚 `balance += amount, frozen -= amount`，流水 `REFUND +amount`。
+- 所有三张表由 `Base.metadata.create_all` 在启动时自动创建，不修改旧表；SQLite 连接串新增 `timeout=30` 秒以降低并发写锁等待失败概率。
+
+### 27.3 服务层（`backend/app/services/token_ledger.py`）
+
+- `ensure_account_in_session` / `ensure_account`：幂等确保账户存在；新用户发放 `settings.initial_token_grant`（默认 `100000`）并写入 `GRANT` 流水；注册接口（`api/auth.py`）在创建用户的同一事务内调用。
+- `reserve_tokens`：条件 `UPDATE ... WHERE user_id=? AND balance >= amount`，受影响行数不为 1 时回滚并抛出 `InsufficientTokensError`（HTTP 429 / code 42902 / data 含 `balance` 和 `required`）；支持 `idempotency_key` 幂等重放，同键不同用户或不同金额返回 409/40902。
+- `settle_hold`：按实际 `actual_tokens` 多退少补；已 `SETTLED` / `REFUNDED` 重复调用幂等返回，不重复改账。极端情况下实际用量超过预扣且可用余额不足以补扣时，只扣尽可用余额，保证余额不为负。
+- `release_hold`：整笔退回预扣；已终态重复调用幂等。
+- `recharge`：管理员模拟充值，`idempotency_key` 唯一（流水键 `recharge:<key>`），重复提交返回 `idempotent: true` 且不重复入账；同键不同金额或不同用户返回 409/40902。
+- `list_ledger` / `list_accounts` / `reconcile_account`：分页查询与对账；对账校验流水累计等于余额、余额/冻结非负、活动预扣合计等于冻结额。
+- `llm_call_reserve_tokens()`：单次 LLM 调用保守预扣额 = `llm_num_ctx + llm_max_tokens`（默认 4096 + 1024 = 5120），保证正常模型输出不会超过预扣。
+
+### 27.4 接口与前端
+
+- 新增 `backend/app/api/account.py` 并挂载到 `app/main.py`：
+  - `GET /api/v1/account/balance`：返回 `user_id/balance/frozen/total/updated_at`；
+  - `GET /api/v1/account/ledger?page=&page_size=&biz_type=`：当前用户流水（分页，最新在前）；
+  - `POST /api/v1/admin/recharge`：ADMIN 模拟充值，请求 `{user_id, amount, idempotency_key, remark}`，返回 `{account, ledger, idempotent}`；
+  - `GET /api/v1/admin/accounts`：ADMIN 查看账户列表（含 username/role）；
+  - `GET /api/v1/admin/ledger?user_id=&page=&page_size=&biz_type=`：ADMIN 查看任意用户流水；
+  - `GET /api/v1/admin/accounts/{user_id}/reconcile`：ADMIN 单用户对账。
+- `AppError` 增加可选 `headers` 供后续 42901 限流响应携带 `Retry-After`；42902 当前不返回该头。
+- 前端：
+  - 新增 `frontend/src/api/account.js` 与 `frontend/src/views/AccountView.vue`（路由 `/account`）；
+  - 普通用户可看可用余额、冻结中、总额度与分页流水；`auth.user.role === 'ADMIN'` 时显示“管理员模拟充值”表单、账户列表（一键选择充值/查看流水/对账）和用户流水；
+  - 聊天页侧栏与订阅页侧栏新增“账户与额度”入口。
+
+### 27.5 调用链接入
+
+- 聊天 `POST /api/v1/chat/stream`（`backend/app/api/chat.py`）：在 `_prepare_turn`（检索与创建消息）之前按 `chat:<trace_id>` 预扣 5120 Token，余额不足直接由异常处理器返回 HTTP 429 / code 42902，不创建会话或消息；`_prepare_turn` 失败（404/409/500）时回退预扣；流式正常结束按 `prompt_tokens + completion_tokens` 结算；`LLMServiceError`、通用异常或客户端取消时，已收到 usage 则按实际 usage 结算，否则整笔回滚。结算/回滚异常只记录日志，不打断已生成内容返回。
+- 工作流 `backend/app/workflows/engine.py`：含 `llm` 节点的工作流在创建 `WorkflowRun` 前预检余额，不足直接抛 42902（不创建运行）；`llm` 节点每次执行按 `wf:<run_id>:<node_id>:<随机>` 预扣，`complete_chat` 成功按实际 usage 结算，异常或重试前释放预扣。订阅调度调用 `subscription_digest` 时同样走该逻辑，余额不足会使运行记录为 `FAILED` 并在错误中保留“Token 余额不足”。
+- Agent Runtime `backend/app/agent/runtime.py`：`_call_llm_json` 每次模型调用（含 JSON 格式纠正重试）按 `agent:<user_id>:<随机>` 预扣并结算，异常释放；余额不足（42902）时工具循环结束为 `FAILED`，回答“Token 余额不足，本次未调用模型。请联系管理员充值后重试。”；NEWS 意图委托 `business_news` 工作流的扣费由工作流层处理，不重复扣费。
+
+### 27.6 验证结果
+
+- 新增 `backend/tests/test_token_ledger.py` 9 项：注册赠送与流水/余额接口、预扣/结算/回滚/幂等/超预扣补扣、余额不足 429/42902 不落消息、12 线程并发预扣仅 3 次成功且余额与冻结可对账、ADMIN 充值权限/幂等/冲突/404/列表/流水/对账、聊天流式扣费与 429 不创建消息、模型失败回滚、工作流 LLM 节点与 Agent `_call_llm_json` 扣费、用户账本隔离。
+- 后端全量：`pytest -q` → **`193 passed in 42.26s`**；`compileall -q app` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已恢复。
+- 前端：`npm run build` 通过（新增 `AccountView` 页面与聊天/订阅页导航入口）。
+- 未执行：真实 Ollama 模型调用下的实际 usage 结算（本机 Ollama 未启动）、浏览器端到端充值/扣费/对账点击复测、开发库 `data/agent.db` 真实用户充值/扣费验收（三张表将在下次启动后端时自动创建；现有老用户首次访问账户或发起 LLM 调用时自动补建账户并发放初始额度）。
+
+### 27.7 已知边界与下一步功能
+
+- 当前预扣使用数据库条件 UPDATE（SQLite 串行写 / MySQL 行锁），尚未接 Redis Lua 预扣与 API 级 42901 限流；E4 的 50/100 并发压测与 MySQL 8 迁移验证仍待完成。
+- 工作流/Agent 每次 LLM 调用独立预扣与结算；多轮 Agent 运行中途余额不足时已完成的调用照常结算，后续调用停止并返回上述余额不足说明。
+- 余额在服务端已强制校验；前端聊天输入区尚未提前禁用/提示余额不足，依赖后端 429 错误信息在消息气泡/错误横幅中展示。
+- 下一步功能建议依次为：① 启动本机 Ollama 后端做真实对话/智能体创建订阅的扣费与余额不足 429 复测，并在浏览器检查 `/account` 页与 ADMIN 充值；② 补 API 级限流（42901 + `Retry-After`，可先进程内令牌桶再 Redis）与 Redis Lua 预扣；③ 独立管理后台（Skill/工作流/账本统一页）或评测集与 Runner；④ MySQL 8 迁移与 E4 压测实验记录。

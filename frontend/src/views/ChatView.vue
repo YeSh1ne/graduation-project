@@ -92,6 +92,39 @@
           </svg>
         </router-link>
 
+        <router-link class="subscription-entry" :to="{ name: 'account' }">
+          <span class="subscription-entry-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="2.5" y="5.5" width="19" height="13" rx="3" />
+              <path d="M2.5 10h19" />
+              <path d="M16 15h2" />
+            </svg>
+          </span>
+          <span class="subscription-entry-copy">
+            <strong>账户与额度</strong>
+            <small>Token 余额 · 流水</small>
+          </span>
+          <svg
+            class="subscription-entry-arrow"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </router-link>
+
         <div class="session-label-row">
           <p class="sidebar-label">最近会话</p>
           <span class="session-count">{{ sessions.length }}</span>

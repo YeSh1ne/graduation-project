@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 from sqlalchemy import select
@@ -14,6 +15,14 @@ from app.rag.prompt import build_rag_messages, build_subscription_digest_message
 from app.rag.retriever import RetrievedChunk
 from app.services.citations import select_used_citations
 from app.services.llm_gateway import LLMGateway
+from app.services.token_ledger import (
+    InsufficientTokensError,
+    get_balance,
+    llm_call_reserve_tokens,
+    release_hold,
+    reserve_tokens,
+    settle_hold,
+)
 from app.skills.base import SkillContext
 from app.skills.registry import invoke_skill
 from app.workflows.memory import (
@@ -168,7 +177,24 @@ def _execute_node(
                 history=state["nodes"].get("memory", {}).get("model_history", []),
                 search_errors=source.get("result", {}).get("errors", []),
             )
-        completion = LLMGateway().complete_chat(messages)
+        reserve = llm_call_reserve_tokens()
+        hold = reserve_tokens(
+            user_id,
+            reserve,
+            biz_type="WORKFLOW",
+            biz_id=f"workflow:{run_id}:{node['id']}",
+            idempotency_key=f"wf:{run_id}:{node['id']}:{secrets.token_hex(4)}",
+        )
+        try:
+            completion = LLMGateway().complete_chat(messages)
+        except Exception:
+            release_hold(hold["id"])
+            raise
+        settle_hold(
+            hold["id"],
+            int(completion.prompt_tokens or 0)
+            + int(completion.completion_tokens or 0),
+        )
         citations = select_used_citations(completion.content, _citations(chunks))
         return (
             {
@@ -240,6 +266,14 @@ def run_workflow(
             if conversation.status != "ACTIVE":
                 raise AppError(409, 40901, "会话已归档，不能继续对话")
         persist_conversation = bool(version.definition.get("persist_conversation", False))
+        # 有 LLM 节点的工作流在创建运行记录前检查一次余额，余额不足直接 429/42902。
+        if any(node.get("type") == "llm" for node in version.definition.get("nodes", [])):
+            account = get_balance(user_id)
+            required = llm_call_reserve_tokens()
+            if account["balance"] < required:
+                raise InsufficientTokensError(
+                    balance=account["balance"], required=required
+                )
         state: dict[str, Any] = {
             "workflow_id": workflow_id,
             "input": {

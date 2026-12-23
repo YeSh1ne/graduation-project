@@ -1,9 +1,9 @@
 # 数据库设计（ER）
 
-> 版本：v1.3　日期：2026-12-20  
+> 版本：v1.4　日期：2026-12-22  
 > 数据库：MySQL 8，字符集 `utf8mb4`，排序规则 `utf8mb4_0900_ai_ci`  
 > 对应模块：用户与会话、Token 账本、文档与知识库、Skill/工作流、商业订阅与第三方投递、Agent 运行记录  
-> 实现边界：`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs`、`agent_runs`（P2 新增，由 `create_all` 自动建表，未写独立迁移脚本）已在开发环境 SQLite 中实现，启动时由 `init_db()` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
+> 实现边界：`token_accounts`、`token_ledger`、`token_holds`（2026-12-22 Token 账本新增）、`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 的 `create_all` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
 
 ## 1. 设计原则
 
@@ -20,6 +20,7 @@
 erDiagram
     users ||--|| token_accounts : owns
     users ||--o{ token_ledger : has
+    users ||--o{ token_holds : reserves
     users ||--o{ conversations : starts
     users ||--o{ api_keys : issues
     conversations ||--o{ messages : contains
@@ -68,12 +69,26 @@ erDiagram
     token_ledger {
         bigint id PK
         bigint user_id FK
-        varchar biz_type "CHAT / RECHARGE / REFUND"
+        varchar biz_type "GRANT / RECHARGE / HOLD / SETTLE / REFUND"
         varchar biz_id
         bigint delta
         bigint balance_after
         varchar idempotency_key UK
+        varchar remark
         datetime created_at
+    }
+
+    token_holds {
+        bigint id PK
+        bigint user_id FK
+        bigint amount "预扣额度"
+        bigint actual_tokens "实际 usage，可空"
+        varchar status "HELD / SETTLED / REFUNDED"
+        varchar biz_type "CHAT / WORKFLOW / AGENT"
+        varchar biz_id
+        varchar idempotency_key UK
+        datetime created_at
+        datetime settled_at
     }
 
     conversations {
@@ -252,8 +267,9 @@ erDiagram
 |---|---|---|
 | `users` | 用户账号与角色 | `username` 唯一；密码只存哈希 |
 | `api_keys` | 外部 MCP / API 调用凭证 | `key_hash` 唯一；只存哈希；支持过期与禁用 |
-| `token_accounts` | 每个用户的 Token 余额 | `user_id` 唯一；`balance + frozen` 不得为负 |
-| `token_ledger` | Token 变动流水 | `idempotency_key` 唯一；记录变动后余额 |
+| `token_accounts` | 每个用户的 Token 余额 | `user_id` 唯一；`balance >= 0` 且 `frozen >= 0`；已实现 |
+| `token_ledger` | Token 变动流水 | `idempotency_key` 唯一；记录每次可用余额变动后的 `balance_after`；流水 `delta` 合计等于 `token_accounts.balance`；已实现 |
+| `token_holds` | 一次 LLM 调用的预扣记录 | `idempotency_key` 唯一；状态 `HELD → SETTLED / REFUNDED`；`HELD` 预扣 `amount` 合计等于 `token_accounts.frozen`；已实现 |
 | `conversations` | 用户会话 | 按用户和创建时间索引 |
 | `messages` | 对话消息 | 按会话和创建时间索引；保存引用与 token 消耗 |
 | `documents` | 文档元数据与正文 | `content_hash` 唯一，用于去重 |
@@ -275,6 +291,8 @@ erDiagram
 -- 关键索引示例
 CREATE UNIQUE INDEX uk_users_username ON users(username);
 CREATE UNIQUE INDEX uk_token_ledger_idem ON token_ledger(idempotency_key);
+CREATE UNIQUE INDEX uk_token_holds_idem ON token_holds(idempotency_key);
+CREATE INDEX idx_token_holds_user_status ON token_holds(user_id, status);
 CREATE UNIQUE INDEX uk_documents_hash ON documents(content_hash);
 CREATE UNIQUE INDEX uk_chunks_doc_idx ON chunks(document_id, chunk_index);
 CREATE UNIQUE INDEX uk_skill_versions ON skill_versions(skill_id, version);
@@ -297,7 +315,7 @@ CREATE INDEX idx_deliveries_run ON deliveries(subscription_run_id);
 ## 5. 一致性规则
 
 1. **下标关系**：`messages` 与 `tool_calls` 的关联允许工具调用记录晚于消息写入，依赖事务或幂等重试补齐。
-2. **余额**：`token_ledger.balance_after` 应与 `token_accounts.balance` 对齐；并发扣减在 Redis Lua 预扣，MySQL 异步/事务落账，定时对账。
+2. **余额**：`token_ledger.balance_after` 应与 `token_accounts.balance` 对齐；2026-12-22 已以数据库事务 + 条件 `UPDATE` 实现预扣/结算/回滚（SQLite/MySQL 均可运行，并发预扣不产生负余额、失败整笔释放），并由 `/admin/accounts/{user_id}/reconcile` 对账；Redis Lua 预扣与 MySQL 异步落账/压测仍为后续增强。
 3. **文档版本**：文档正文更新后，旧 chunk 与新 chunk 以 `doc_version` 区分；索引切换完成后将旧版本标记为归档。
 4. **Skill/工作流版本**：`skills.current_version` 与 `workflows.current_version` 指向当前生效版本；回滚只改变指向，不删除旧版本。
 5. **外部调用身份**：`api_keys.owner_user_id` 是外部工具调用的默认主体；订阅、立即执行和投递重试只接受路径中的资源 ID，再从服务端校验 `user_id`，避免越权。

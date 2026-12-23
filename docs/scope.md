@@ -265,3 +265,16 @@
 - 背景：订阅目前只能停用，测试/废弃订阅不断累积，需要可彻底清理且不可恢复的删除能力。
 - 实现：新增 `delete_subscription` 事务删除订阅及其全部运行、投递记录；执行中（`RUNNING`）或投递中（`SENDING`）拒绝删除并返回 409。REST 改为 `DELETE /subscriptions/{id}` 彻底删除，新增 `POST /subscriptions/{id}/disable` 保留原停用语义；`subscription_manage` 升级至 `1.2.0` 并新增确认门保护的 `delete` 动作，Agent Runtime 将 `delete` 纳入写操作；前端订阅卡片新增“删除”按钮、二次确认和提示。
 - 验证：新增 REST、Skill 与 Agent 删除用例；后端全量 `166 passed in 30.71s`，`compileall` 通过，前端 `npm run build` 通过。删除仅处理本人订阅，越权返回 `NOT_FOUND`/404。
+
+### 2026-12-22　智能体订阅调度时间纠偏（`subscription_manage 1.3.0`）
+
+- 问题：用户在智能体模式要求“每天早上 9 点推送”，模型返回 `schedule_type="interval"`、`schedule_expr="1d"`，确认后下次运行变成对话时间 + 1 天，而非次日 09:00。
+- 修复：新增 `backend/app/services/schedule.py` 将常见中文固定时刻解析为 Cron；Agent Runtime 在 `subscription_manage create/update` 调用前用当前用户消息做确定性纠偏；`subscription_manage` 升至 `1.3.0`，manifest Schema 与 `SKILL.md` 明确固定时刻必须用 Cron 并更新为“每天 9 点 → `0 9 * * *`”示例；预览与确认结果返回中文 `schedule_label`；前端“每周一”预设与星期显示改为 APScheduler 语义（0=周一，6=周日）。
+- 边界：解析器只处理常见单时刻中文表达，“每天 9 点和 18 点”这类多时刻要求不猜测；历史按 `interval/1d` 创建的订阅不会自动改写。验证：后端全量 `184 passed in 33.88s`（调度解析 16 项、Agent 专项 19 项），`compileall` 与前端 `npm run build` 通过；开发库已注册 `subscription_manage 1.3.0`；未执行真实 Ollama 与浏览器端到端复测（当时本机 Ollama 未启动）。
+
+### 2026-12-22　Token 账本与额度控制（SQLite 事务版）
+
+- 背景：平台基础与 E4 实验要求 Token 余额/流水、预扣/结算/回滚、并发下余额不为负、账本可对账；此前只有消息 token 计数，无账户与额度门。
+- 实现：新增 `token_accounts`、`token_ledger`、`token_holds` 表与 `services/token_ledger.py`，以数据库事务条件 `UPDATE` 原子预扣（SQLite/MySQL 可运行，不依赖 Redis），按实际 usage 多退少补结算，失败/取消整笔回滚，管理员模拟充值幂等，流水/余额/冻结/活动预扣对账。新用户注册赠送 `INITIAL_TOKEN_GRANT`（默认 100000），单次 LLM 调用按 `llm_num_ctx + llm_max_tokens` 保守预扣。聊天 SSE（创建消息前拦截，余额不足 429/42902 不落消息）、工作流 `llm` 节点、Agent 工具循环均已接入；新增 6 个账户/管理端接口，前端新增 `/account`“账户与额度”页（ADMIN 可充值、看流水、对账）。
+- 边界：Redis Lua 预扣与 API 级 42901 限流、MySQL 8 迁移与 50/100 并发压测仍未实现/验收；真实 Ollama 与浏览器端到端扣费/充值复测未执行。
+- 验证：新增 `test_token_ledger.py` 9 项（含 12 线程并发预扣仅 3 次成功），后端全量 `193 passed in 42.26s`，`compileall` 与 `npm run build` 通过。

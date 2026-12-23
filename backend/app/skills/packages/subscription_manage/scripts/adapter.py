@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.errors import AppError
 from app.db import SessionLocal
 from app.db.models import Delivery, Subscription, SubscriptionRun
+from app.services.schedule import format_schedule
 from app.services.secret_box import decrypt_config
 from app.services.subscriptions import (
     compute_next_run,
@@ -169,12 +170,14 @@ def _handle_create(args: dict[str, Any], context: SkillContext) -> dict[str, Any
                     "NEED_DELIVERY_TARGET",
                     "当前账号没有可用投递目标，请先在订阅推送页配置 Webhook",
                 )
+        schedule_label = format_schedule(schedule_type, schedule_expr)
         preview = {
             "action": "create",
             "name": title,
             "query": topic,
             "schedule_type": schedule_type,
             "schedule_expr": schedule_expr,
+            "schedule_label": schedule_label,
             "timezone": timezone_name,
             "lookback_days": lookback,
             "enabled": enabled,
@@ -187,7 +190,8 @@ def _handle_create(args: dict[str, Any], context: SkillContext) -> dict[str, Any
         if args.get("confirm") is not True:
             return _result(
                 "NEED_CONFIRMATION",
-                "创建订阅前请确认预览内容，确认后传 confirm=true",
+                f"创建订阅前请确认预览：{title}，{schedule_label}（{timezone_name}）；"
+                "确认后传 confirm=true",
                 preview=preview,
             )
         row = Subscription(
@@ -219,7 +223,10 @@ def _handle_create(args: dict[str, Any], context: SkillContext) -> dict[str, Any
             return _result("INVALID", "创建订阅失败：请求冲突，请重试")
         db.refresh(row)
         return _result(
-            "OK", "订阅已创建", subscription=subscription_dict(row), preview=preview
+            "OK",
+            f"订阅已创建：{schedule_label}（{timezone_name}）",
+            subscription=subscription_dict(row),
+            preview=preview,
         )
 
 
@@ -315,16 +322,18 @@ def _handle_update(args: dict[str, Any], context: SkillContext) -> dict[str, Any
             next_run = computed_next if new_enabled else None
         else:
             next_run = row.next_run_at
+        schedule_label = format_schedule(new_sched_type, new_sched_expr)
         preview = {
             "action": "update",
             "subscription_id": row.id,
             "changes": changes,
+            "schedule_label": schedule_label,
             "next_run_at": _iso(next_run),
         }
         if args.get("confirm") is not True:
             return _result(
                 "NEED_CONFIRMATION",
-                "修改订阅前请确认预览内容，确认后传 confirm=true",
+                f"修改订阅前请确认预览：{schedule_label}（{new_tz}）；确认后传 confirm=true",
                 subscription=before,
                 preview=preview,
             )
@@ -341,7 +350,10 @@ def _handle_update(args: dict[str, Any], context: SkillContext) -> dict[str, Any
         db.commit()
         db.refresh(row)
         return _result(
-            "OK", "订阅已更新", subscription=subscription_dict(row), preview=preview
+            "OK",
+            f"订阅已更新：{schedule_label}（{new_tz}）",
+            subscription=subscription_dict(row),
+            preview=preview,
         )
 
 

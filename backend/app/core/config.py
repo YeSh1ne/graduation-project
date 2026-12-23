@@ -113,6 +113,9 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.2
     llm_think: bool = False
 
+    # Token 额度：新用户初始赠送，单次 LLM 调用按 num_ctx + max_tokens 保守预扣。
+    initial_token_grant: int = 100000
+
     jwt_secret: str = "change-me-in-dev-please-use-a-long-random-secret"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 120

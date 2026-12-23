@@ -1,7 +1,7 @@
 # 评测与实验方案
 
-> 版本：v2.7　日期：2026-12-21  
-> 当前补充：订阅管理新增彻底删除（REST + `subscription_manage 1.2.0` `delete` + 前端删除按钮）；P2 Agent Runtime 17 项、P1 Skill 13 项离线测试，后端 166 项通过；尚缺真实 Ollama 多步对话与浏览器端到端验收记录  
+> 版本：v2.8　日期：2026-12-22  
+> 当前补充：`subscription_manage 1.3.0` 在智能体创建/修改订阅前把“每天早上 9 点”等中文固定时刻纠偏为 Cron，修复确认后运行时间变成对话时间的问题；P2 Agent Runtime 19 项、调度解析 16 项、P1 Skill 13 项离线测试，后端 184 项通过；尚缺真实 Ollama 多步对话与浏览器端到端验收记录  
 > 目标：为论文第 5 章提供可复现的检索、生成、Agent/工作流、商业订阅、第三方投递、系统与部署实验  
 > 对应范围：[scope.md](scope.md)
 
@@ -141,6 +141,12 @@
 - 背景：订阅页面只有停用没有删除，测试订阅会不断累积。
 - 实现：新增 `services/subscriptions.py::delete_subscription`，在同一事务删除订阅及其全部 `deliveries`、`subscription_runs` 记录；存在 `RUNNING` 运行或 `SENDING` 投递时返回 409 拒绝删除。REST 改为 `DELETE /subscriptions/{id}` 彻底删除，新增 `POST /subscriptions/{id}/disable` 保留原停用语义；`subscription_manage` 升至 `1.2.0` 并新增 `delete` 写动作（`confirm=false` 只返回预览，`confirm=true` 才删除），Agent Runtime 的 `WRITE_ACTIONS` 纳入 `delete`；前端订阅卡片新增“删除”按钮与二次确认，明确提示会同时删除全部运行/投递记录且不可恢复。
 - 验证：新增 REST 级联删除断言、Skill 删除确认/越权/级联清理测试、Agent 删除确认门测试；后端全量 **`166 passed in 30.71s`**，`compileall` 与前端 `npm run build` 通过。
+
+### 1.15 智能体订阅调度时间纠偏（2026-12-22）
+
+- 问题：智能体模式输入“每天早上 9 点推送”，确认创建后订阅的 `schedule_type/schedule_expr` 实际为 `interval/1d`，`next_run_at` 是对话时间 + 1 天；核查 `agent_runs` id=6/7 与 `subscriptions` id=4 确认，根因是示例只展示 `interval 1d` 导致 9B 模型照抄。
+- 修复：新增 `services/schedule.py` 解析常见中文固定时刻（每天/每周/每月、上午/下午/晚上、`9点`/`9点半`/`09:30` 与简单中文数字），Runtime 在 `subscription_manage create/update` 前确定性改为 Cron（按 APScheduler `0=周一…6=周日`）；`subscription_manage` 升至 `1.3.0`，Schema 与 `SKILL.md` 明确 `interval`（从当前时刻起算间隔）和 `cron`（固定时刻）的区别并更新示例；预览/结果增加 `schedule_label` 中文计划；前端修正“每周一 09:00”预设为 `0 9 * * 0` 与星期显示。
+- 验证：新增 `test_schedule_parser.py` 16 项与 Agent Runtime 创建/修改纠偏 2 项；后端全量 **`184 passed in 33.88s`**，`compileall` 与 `npm run build` 通过；本机 Ollama 未启动，未做真实模型/浏览器端到端复测。
 
 ## 2. 评测集
 
@@ -346,3 +352,8 @@ backend/app/eval/
 5. 本地 9B 部署在 8GB 显存下的质量与速度能否满足演示，和 Qwen3.8 API 相比差异如何？
 6. Token 预扣/结算/回滚在并发下是否保持账本一致？
 7. 持久化调度、增量游标和投递幂等能否在重启、错过运行及第三方失败后避免漏报和重复推送？
+
+### 2026-12-22　Token 账本与 E4 前置实现
+
+- 已实现 SQLite 事务版 Token 账本：`token_accounts`/`token_ledger`/`token_holds`、原子预扣、按实际 usage 结算、失败/取消回滚、管理员模拟充值幂等与对账接口；聊天 SSE、工作流 LLM 节点、Agent 工具循环全部接入，余额不足返回 HTTP 429 / code 42902；前端 `/account` 页可查看余额/流水，ADMIN 可模拟充值/对账。专项测试 9 项，后端全量 `193 passed in 42.26s`。
+- E4 仍需补：50/100 并发压测脚本与结果目录（P95、429 正确性、错误率、账本一致性）、API 级 42901 限流与 `Retry-After`、Redis Lua 预扣对比、MySQL 8 验证。当前 12 线程并发预扣测试仅验证“余额不为负、活动预扣与冻结一致、流水可对账”。

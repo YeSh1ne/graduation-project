@@ -1,7 +1,7 @@
 """FastAPI 入口。
 
-当前已挂载健康检查、JWT 认证、会话、RAG 对话、Skill Registry
-与商业资讯工作流、商业订阅摘要和飞书投递；后续按 docs/api.md 继续挂载 account / admin。
+当前已挂载健康检查、JWT 认证、会话、RAG 对话、Skill Registry、
+商业资讯工作流、商业订阅摘要与飞书投递、Agent Runtime 以及 Token 账本接口。
 """
 
 from contextlib import asynccontextmanager
@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.account import router as account_router
 from app.api.agent import router as agent_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
@@ -53,7 +54,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.8.0",
+    version="0.9.0",
     description="商业资讯与客户服务的 Agent 系统 API",
     lifespan=lifespan,
 )
@@ -75,6 +76,7 @@ app.include_router(skills_router)
 app.include_router(workflows_router)
 app.include_router(subscriptions_router)
 app.include_router(agent_router)
+app.include_router(account_router)
 
 
 @app.get("/", tags=["system"])

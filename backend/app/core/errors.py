@@ -20,12 +20,15 @@ class AppError(Exception):
         code: int,
         message: str,
         data: Any = None,
+        *,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
         self.data = data
+        self.headers = headers
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -41,6 +44,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "data": exc.data,
                 "trace_id": get_trace_id(request),
             },
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

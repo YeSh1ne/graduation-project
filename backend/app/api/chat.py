@@ -23,6 +23,12 @@ from app.rag.prompt import build_rag_messages
 from app.rag.orchestrator import retrieve_with_fallback
 from app.services.citations import select_used_citations
 from app.services.llm_gateway import LLMGateway, LLMServiceError
+from app.services.token_ledger import (
+    llm_call_reserve_tokens,
+    release_hold,
+    reserve_tokens,
+    settle_hold,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["chat"])
@@ -51,6 +57,7 @@ class PreparedTurn:
     messages: list[dict[str, str]]
     assistant_message_id: int
     tool_calls: list[dict[str, Any]]
+    hold_id: int
 
 
 def _prepare_turn(
@@ -150,7 +157,26 @@ def _prepare_turn(
             ),
             assistant_message_id=assistant_message.id,
             tool_calls=outcome.tool_calls,
+            hold_id=0,
         )
+
+
+def _finalize_hold(
+    hold_id: int,
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    success: bool,
+) -> None:
+    """正常结束按实际 usage 结算；失败且无 usage 时整笔退回预扣。"""
+    total = max(0, int(prompt_tokens)) + max(0, int(completion_tokens))
+    try:
+        if success or total > 0:
+            settle_hold(hold_id, total)
+        else:
+            release_hold(hold_id)
+    except Exception:  # pragma: no cover - 账本异常不应打断已生成内容返回
+        logger.exception("Failed to finalize token hold %s", hold_id)
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -216,6 +242,12 @@ async def _event_stream(
             completion_tokens=completion_tokens,
             tool_calls=turn.tool_calls,
         )
+        _finalize_hold(
+            turn.hold_id,
+            prompt_tokens,
+            completion_tokens,
+            success=True,
+        )
         for citation in used_citations:
             yield _sse("citation", citation)
         yield _sse(
@@ -247,6 +279,12 @@ async def _event_stream(
             completion_tokens=completion_tokens,
             tool_calls=turn.tool_calls,
         )
+        _finalize_hold(
+            turn.hold_id,
+            prompt_tokens,
+            completion_tokens,
+            success=False,
+        )
         raise
     except LLMServiceError as exc:
         logger.warning("LLM streaming failed (trace_id=%s): %s", trace_id, exc)
@@ -259,6 +297,12 @@ async def _event_stream(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             tool_calls=turn.tool_calls,
+        )
+        _finalize_hold(
+            turn.hold_id,
+            prompt_tokens,
+            completion_tokens,
+            success=False,
         )
         for citation in used_citations:
             yield _sse("citation", citation)
@@ -281,6 +325,12 @@ async def _event_stream(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             tool_calls=turn.tool_calls,
+        )
+        _finalize_hold(
+            turn.hold_id,
+            prompt_tokens,
+            completion_tokens,
+            success=False,
         )
         for citation in used_citations:
             yield _sse("citation", citation)
@@ -313,11 +363,23 @@ async def chat_stream(
             },
         )
 
+    # 进入检索与创建消息前先做额度预扣：余额不足返回 429/42902，不产生任何消息。
+    hold = await asyncio.to_thread(
+        reserve_tokens,
+        current_user.id,
+        llm_call_reserve_tokens(),
+        biz_type="CHAT",
+        biz_id=trace_id,
+        idempotency_key=f"chat:{trace_id}",
+    )
+
     try:
         turn = await asyncio.to_thread(
             _prepare_turn, payload, trace_id, question, current_user.id
         )
+        turn.hold_id = hold["id"]
     except ConversationNotFound:
+        await asyncio.to_thread(release_hold, hold["id"])
         return JSONResponse(
             status_code=404,
             content={
@@ -328,6 +390,7 @@ async def chat_stream(
             },
         )
     except ConversationArchived:
+        await asyncio.to_thread(release_hold, hold["id"])
         return JSONResponse(
             status_code=409,
             content={
@@ -338,6 +401,7 @@ async def chat_stream(
             },
         )
     except Exception:
+        await asyncio.to_thread(release_hold, hold["id"])
         logger.exception("Failed to prepare chat turn (trace_id=%s)", trace_id)
         return JSONResponse(
             status_code=500,
