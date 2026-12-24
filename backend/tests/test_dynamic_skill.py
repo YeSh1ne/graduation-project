@@ -376,6 +376,131 @@ def test_agent_routes_explicit_dynamic_skill_in_tool_loop(monkeypatch) -> None:
         _cleanup_skill(skill_id)
 
 
+def test_agent_auto_routes_unnamed_dynamic_skill(monkeypatch) -> None:
+    skill_id = f"auto_tool_{uuid.uuid4().hex[:8]}"
+    try:
+        set_role_permissions(
+            "USER", sorted(set(DEFAULT_ROLE_PERMISSIONS["USER"]) | {"echo:run"})
+        )
+        install_skill_package(
+            "auto.zip",
+            _build_package(skill_id, permission="echo:run"),
+            owner_name="admin_tester",
+        )
+        with SessionLocal() as db:
+            user = User(
+                username=f"auto_agent_{uuid.uuid4().hex[:8]}",
+                password_hash="",
+                role="USER",
+                status="ACTIVE",
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+
+        calls: list[list[dict[str, str]]] = []
+        queue = [
+            json.dumps({"skill_ids": [skill_id]}),
+            json.dumps(
+                {
+                    "action": "tool",
+                    "tool": skill_id,
+                    "arguments": {"text": "hello"},
+                }
+            ),
+            json.dumps(
+                {"action": "final_answer", "answer": "自动路由结果：HELLO"},
+                ensure_ascii=False,
+            ),
+        ]
+
+        def fake_complete(self, messages):
+            calls.append(messages)
+            return LLMCompletion(
+                content=queue.pop(0), prompt_tokens=10, completion_tokens=5
+            )
+
+        monkeypatch.setattr(LLMGateway, "complete_chat", fake_complete)
+        result = run_agent("请帮我把 hello 处理一下", user, trace_id="auto-skill-trace")
+        assert result["status"] == "SUCCEEDED", result
+        assert result["intent"] == "SKILL"
+        assert result["state"]["route"] == {
+            "mode": "auto",
+            "candidate_skill_ids": [skill_id],
+            "selected_skill_ids": [skill_id],
+        }
+        assert result["state"]["steps"][0]["tool"] == skill_id
+        assert result["state"]["steps"][0]["result_status"] == "OK"
+        assert result["state"]["answer"] == "自动路由结果：HELLO"
+        assert len(calls) == 3
+        assert "动态 Skill 路由器" in calls[0][0]["content"]
+        assert skill_id in calls[0][0]["content"]
+        assert "已授权 Skill 执行 Agent" in calls[1][0]["content"]
+        # 路由调用同样计入 Token 用量。
+        assert result["state"]["usage"] == {"prompt_tokens": 30, "completion_tokens": 15}
+    finally:
+        _cleanup_skill(skill_id)
+
+
+def test_agent_auto_router_invalid_skill_falls_back_to_news(monkeypatch) -> None:
+    skill_id = f"fallback_tool_{uuid.uuid4().hex[:8]}"
+    try:
+        set_role_permissions(
+            "USER", sorted(set(DEFAULT_ROLE_PERMISSIONS["USER"]) | {"echo:run"})
+        )
+        install_skill_package(
+            "fallback.zip",
+            _build_package(skill_id, permission="echo:run"),
+            owner_name="admin_tester",
+        )
+        with SessionLocal() as db:
+            user = User(
+                username=f"route_fallback_{uuid.uuid4().hex[:8]}",
+                password_hash="",
+                role="USER",
+                status="ACTIVE",
+            )
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+
+        calls: list[list[dict[str, str]]] = []
+
+        def fake_complete(self, messages):
+            calls.append(messages)
+            return LLMCompletion(
+                content=json.dumps({"skill_ids": ["ghost_skill"]}),
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+
+        def fake_workflow(workflow_id, **kwargs):
+            assert workflow_id == "business_news"
+            return {
+                "run_id": 901,
+                "status": "SUCCEEDED",
+                "state": {
+                    "answer": "资讯工作流回答",
+                    "citations": [],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 8},
+                    "errors": [],
+                },
+            }
+
+        monkeypatch.setattr(LLMGateway, "complete_chat", fake_complete)
+        monkeypatch.setattr("app.agent.runtime.run_workflow", fake_workflow)
+        result = run_agent("最近人工智能行业融资事件", user, trace_id="auto-fallback")
+        assert result["status"] == "SUCCEEDED", result
+        assert result["intent"] == "NEWS"
+        assert result["state"]["delegated_workflow_run_id"] == 901
+        assert result["state"]["route"]["selected_skill_ids"] == []
+        assert result["state"]["usage"] == {"prompt_tokens": 30, "completion_tokens": 13}
+        assert any("不可用或未授权" in item.get("error", "") for item in result["state"]["errors"])
+        assert len(calls) == 1
+    finally:
+        _cleanup_skill(skill_id)
+
+
 def test_install_api_admin_only_list_packages_and_permissions(client: TestClient) -> None:
     skill_id = f"api_tool_{uuid.uuid4().hex[:8]}"
     user_headers = _user_headers(client)

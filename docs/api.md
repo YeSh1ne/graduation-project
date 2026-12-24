@@ -1,7 +1,7 @@
 # 接口约定（REST / SSE / MCP）
 
 > 版本：v1.14　日期：2026-12-23  
-> 当前调整：新增 **Skill 动态接入与角色权限管理**（`/skills/install`、`/skills/packages`、`DELETE /skills/{skill_id}/package`、`/skills/permissions`、`PUT /skills/roles/{role}/permissions`；支持 ZIP 上传在线安装/升级/卸载与 USER/SERVICE 权限配置，详见 2.10 与 `handoff.md` 第 28 节）；保留 2026-12-22 的 Token 账本与额度控制（`/account/*`、`/admin/recharge` 等；余额不足 429/42902）与 `subscription_manage 1.3.0` 调度纠偏  
+> 当前调整（2026-12-24）：新增 **外部 OpenAI 兼容 LLM 网关**（`LLM_PROVIDER=auto/ollama/external`，外部 `/chat/completions` 非流式与 SSE 流式，usage 缺失按字符估算；详见 handoff 第 31 节）与 **API 级限流**（聊天/工作流/Agent/立即执行订阅共用 `llm` 桶，默认 60 次/60 秒，超限 429/42901 + `Retry-After`）；保留 2026-12-23 的 Skill 动态接入与角色权限（`/skills/install`、`/skills/packages`、`DELETE /skills/{skill_id}/package`、`/skills/permissions`、`PUT /skills/roles/{role}/permissions`）、2026-12-24 的动态 Skill 自动路由（`state.route`）与 2026-12-22 的 Token 账本（`/account/*`、`/admin/recharge`，余额不足 429/42902）  
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
@@ -473,7 +473,7 @@ Content-Type: application/json
 
 未传 `conversation_id` 时自动创建本人 `BUSINESS_INFO` 会话；越权会话返回 `404 / 40401`，归档会话返回 `409 / 40901`，且不会创建 `agent_runs` 记录。
 
-响应 `data` 为运行记录：`run_id`、`user_id`、`conversation_id`、`status`（`RUNNING / SUCCEEDED / WAITING_CONFIRMATION / MAX_ROUNDS / FAILED`）、`intent`（`SUBSCRIPTION / UNSUPPORTED / NEWS`）、`state`（`steps`、`pending`、`answer`、`citations`、`usage`、`delegated_workflow_run_id`、`errors`）、`trace_id`、`started_at`、`finished_at`。
+响应 `data` 为运行记录：`run_id`、`user_id`、`conversation_id`、`status`（`RUNNING / SUCCEEDED / WAITING_CONFIRMATION / MAX_ROUNDS / FAILED`）、`intent`（`SUBSCRIPTION / UNSUPPORTED / SKILL / NEWS`）、`state`（`steps`、`pending`、`answer`、`citations`、`usage`、`delegated_workflow_run_id`、`route`、`errors`）、`trace_id`、`started_at`、`finished_at`。`route` 记录 `mode`（`auto` / `explicit`）、`candidate_skill_ids`（自动路由）与 `selected_skill_ids`。
 
 - `NEWS`：委托 `business_news`，`state.delegated_workflow_run_id` 指向其 `run_id`，会话消息由工作流自身写入；`UNSUPPORTED`：固定回答“竞品/渠道对比分析暂未开放”，不调用模型/工具。
 - `SUBSCRIPTION`：进入最多 6 轮工具循环，整体 120 秒超时；工具清单来自当前用户可用且启用的 Skill（`subscription_manage`、`notification_push`、`news_search`、`subscription_search`；`news_search` 强制 `ingest=false` 只读）；相同 `(tool, 规范化参数)` 第二次返回 `DUPLICATE_CALL` 不执行；参数含 `webhook/secret/token/password` 等键返回 `SENSITIVE_ARGUMENT_REJECTED`；工具异常/超时转成观察结果继续由模型决策。
@@ -559,7 +559,7 @@ Content-Type: application/json
 - 压缩包限制：默认 2MB、解压总量 10MB、最多 100 个文件；拒绝加密文件、绝对路径、`..`、非白名单后缀（`.py/.md/.json/.txt/.yaml/.yml/.csv/.toml`）。
 - 同一 `skill_id` 同版本重复上传返回 `409 / 40904`；`builtin` 内置包禁止上传覆盖与卸载；升级保留原有启停状态。
 - 角色默认权限仍为 USER=`news:search/subscription:manage/notification:push`、SERVICE=`news:search`；管理员保存新策略后立即影响 Skill 调用、MCP `skill_list` 与 Agent 可用工具清单；ADMIN 始终全部放行。
-- Agent 新增 `SKILL` 意图：用户消息明确点名动态上传 Skill 的 `skill_id` 或名称时，进入通用工具循环并只暴露被点名且有权限的工具；未点名仍走原 NEWS/SUBSCRIPTION/UNSUPPORTED 路由。
+- Agent 的 `SKILL` 意图：用户消息明确点名动态上传 Skill 的 `skill_id` 或名称时直接进入通用工具循环并只暴露被点名且有权限的工具；2026-12-24 起，未命中规则且当前用户存在已授权动态 Skill 时，先由一次轻量 LLM 路由从候选中自动选择 0～3 个 Skill（只返回 `{"skill_ids":[...]}` / `{"skill_ids":[]}`），命中进入 `SKILL` 循环，未命中/非法 ID/非 JSON/模型失败回退 `business_news`；路由调用计入 `state.usage` 并写入 `state.route`。内置 `news_search`/`subscription_search` 不纳入自动选择。
 
 ### 2.11 管理端日志（建议）
 

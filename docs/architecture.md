@@ -592,5 +592,18 @@ start
 
 - 包生命周期：`skills/lifecycle.py` 处理 ZIP 校验、临时解压、`load_skill_package` 校验、目录备份/替换、失败回滚、源码级编译加载适配器（绕过旧 import/pyc 缓存）、注册与卸载；管理员接口在 `api/skills.py`，前端为 `/skills` 管理页。
 - 权限：`skill_role_policies` 表保存 USER / SERVICE 权限覆盖策略；`registry.get_role_permissions` 在 Skill 调用、MCP `skill_list` 与 Agent 工具清单三处统一读取，保存后立即生效；ADMIN 始终放行。
-- Agent 路由：在 NEWS / SUBSCRIPTION / UNSUPPORTED 之外新增 `SKILL` 显式点名意图；用户点名动态上传 Skill 的 `skill_id` 或名称时进入通用工具循环，只暴露被点名且有权限的工具；未点名时仍走 NEWS 工作流，尚未实现全量问题的通用 LLM 工具路由。
+- Agent 路由：在 NEWS / SUBSCRIPTION / UNSUPPORTED 之外新增 `SKILL` 意图；显式点名动态上传 Skill 的 `skill_id` 或名称时确定性进入工具循环，只暴露被点名且有权限的工具；2026-12-24 起未命中规则且用户存在已授权动态 Skill 时，先做一次轻量 LLM 自动路由，命中 0～3 个 Skill 则进入 `SKILL` 循环，未命中/非法/失败回退 `business_news`，路由调用计入 Token 用量并记录 `state.route`。尚未把内置工具与所有任意自然语言请求统一交给通用 LLM 工具编排。
 - 安全边界：动态 Skill 适配器在 FastAPI 进程内以普通 Python 权限执行，不是沙箱；上传入口仅 ADMIN 可用，必须只安装可信包；版本回滚仍只切换 manifest 当前指针，不隔离历史适配器代码文件。
+
+## 11. 2026-12-24 Agent 动态 Skill 自动路由补充
+
+- 触发条件：仅当 `detect_intent` 落入 `NEWS` 且当前用户存在 `source=uploaded` 且已授权的动态 Skill 候选时，才在 `run_agent()` 中调用一次轻量 LLM 路由器；无候选时不增加 LLM 调用，保持原 `business_news` 委托行为。
+- 路由协议：系统 Prompt 向模型提供候选 `skill_id/name/description/instructions（截断）/input_fields`，要求只返回 `{"skill_ids":[...]}` 或 `{"skill_ids":[]}`；模型最多选 3 个，服务端只接受当前授权候选并过滤非法/未授权 ID，记录 `state.errors`。
+- 执行与回退：命中后以 `intent=SKILL` 进入原 6 轮工具循环（只暴露所选 Skill）；空选择/非法输出/模型失败回退 `_delegate_business_news`，路由阶段的 `usage`、`state.route` 与错误合并进最终运行状态。路由调用使用 `_complete_chat_tracked` 走 Token 预扣/结算/回滚并计入 `state.usage`；余额不足 42902 直接返回失败说明。
+- 审计：`state.route` 记录 `mode`（`auto` / `explicit`）、`candidate_skill_ids`（自动路由）与 `selected_skill_ids`；原显式点名仍走确定性路由，不调用路由模型。
+- 当前边界：路由只针对动态 Skill 候选，不将内置 `news_search`/`subscription_search` 纳入自由选择；不做事前语义评测集，真实 Ollama 路由准确率待实测。
+
+## 12. 2026-12-24 外部 LLM 网关与 API 级限流补充
+
+- 模型网关：`services/llm_gateway.py` 的 `LLMGateway` 统一封装本地 Ollama `/api/chat` 与外部 OpenAI-compatible `/chat/completions`。`LLM_PROVIDER=auto` 在外部 URL 与模型名均配置时选 `external`，否则选 `ollama`；支持显式 `ollama`/`external`。外部非流式与 SSE 流式均支持 Bearer Key、超时与错误映射；流式默认带 `stream_options.include_usage`，缺失 usage 时按字符保守估算。聊天、工作流、Agent 调用方不变，usage 仍由原 Token 账本预扣/结算/回滚；模型差异化计价尚未实现，当前 1 token 抵扣 1 额度单位。
+- API 级限流：`core/rate_limit.py` 实现进程内滑动窗口限流器，`enforce_api_rate_limit` 按用户与桶计数，超限抛 `AppError(429, 42901)` 并带 `Retry-After`。`/chat/stream`、`/workflows/{id}/run`、`/agent/run`、`/subscriptions/{id}/run` 在进入读库/检索/预扣 Token 之前共用 `llm` 桶（默认 60 次/60 秒）；后台调度与普通查询接口不限流，MCP 使用独立限流。该实现为单进程内存版，重启清零、多实例不共享，Redis Lua 与 MySQL 迁移仍为后续目标。

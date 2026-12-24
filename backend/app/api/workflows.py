@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.api.auth import get_current_user
 from app.api.skills import require_admin
+from app.core.rate_limit import enforce_api_rate_limit
 from app.core.responses import ok
 from app.core.tracing import get_trace_id
 from app.db.models import User
@@ -83,6 +84,7 @@ def execute_workflow(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> JSONResponse:
+    enforce_api_rate_limit(current_user)
     result = run_workflow(
         workflow_id,
         message=payload.message,

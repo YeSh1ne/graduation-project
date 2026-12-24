@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.api.auth import get_current_user
+from app.core.rate_limit import enforce_api_rate_limit
 from app.core.tracing import get_trace_id
 from app.db import SessionLocal
 from app.db.base import utcnow
@@ -350,6 +351,7 @@ async def chat_stream(
     request: Request,
     current_user: User = Depends(get_current_user),
 ) -> Any:
+    enforce_api_rate_limit(current_user)
     trace_id = get_trace_id(request)
     question = payload.message.strip()
     if not question:

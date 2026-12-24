@@ -46,6 +46,10 @@ MAX_ROUNDS = 6
 RUN_TIMEOUT_SECONDS = 120
 _OBSERVATION_LIMIT = 4000
 _RESULT_SUMMARY_LIMIT = 1000
+_ROUTER_MAX_CANDIDATES = 20
+_ROUTER_MAX_SELECTED = 3
+_ROUTER_DESCRIPTION_LIMIT = 300
+_ROUTER_INSTRUCTIONS_LIMIT = 500
 
 WRITE_ACTIONS: dict[str, frozenset[str]] = {
     "subscription_manage": frozenset({"create", "update", "set_enabled", "disable", "delete"}),
@@ -186,6 +190,150 @@ def _matching_skill_tools(user: User, message: str) -> list[dict[str, Any]]:
         )
     ]
     return matched or tools
+
+
+def _dynamic_skill_candidates(user: User) -> list[dict[str, Any]]:
+    """当前用户已授权、已动态上传的 Skill 候选。"""
+    return [
+        item
+        for item in _available_tools(user)
+        if str(item.get("source") or "") == "uploaded"
+    ]
+
+
+def _router_summaries(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    summaries: list[dict[str, Any]] = []
+    for item in candidates[:_ROUTER_MAX_CANDIDATES]:
+        summaries.append(
+            {
+                "skill_id": item.get("skill_id", ""),
+                "name": item.get("name", ""),
+                "description": _truncate(
+                    str(item.get("description") or ""), _ROUTER_DESCRIPTION_LIMIT
+                ),
+                "usage_hint": _truncate(
+                    str(item.get("instructions") or ""), _ROUTER_INSTRUCTIONS_LIMIT
+                ),
+                "input_fields": sorted(
+                    ((item.get("input_schema") or {}).get("properties") or {}).keys()
+                ),
+            }
+        )
+    return summaries
+
+
+def _auto_select_dynamic_skills(
+    user: User,
+    message: str,
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """用一次轻量 LLM 路由在已授权动态 Skill 中自动选择；失败或不匹配回退 NEWS。
+
+    只有存在已授权动态 Skill 时才调用模型，避免普通资讯查询增加额外开销。
+    """
+    candidates = _dynamic_skill_candidates(user)
+    if not candidates:
+        return []
+    candidate_ids = [str(item["skill_id"]) for item in candidates]
+    router_messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是动态 Skill 路由器。根据用户请求和候选 Skill 清单，判断是否需要调用某个"
+                "（或几个）已授权动态 Skill 来完成请求。\n"
+                "只返回一个 JSON 对象，不要 Markdown 代码块或解释：\n"
+                '{"skill_ids":["<skill_id>"]} 或 {"skill_ids":[]}\n'
+                "规则：\n"
+                "1. 只有候选 Skill 的能力明显匹配用户请求时才选择，最多选择 3 个；"
+                "不要选择清单之外的 skill_id。\n"
+                "2. 如果请求是普通新闻/行业资讯/公司动态检索、订阅管理，或没有候选 Skill 能完成请求，"
+                '返回 {"skill_ids":[]}，系统会交给原有资讯工作流处理。\n'
+                "3. 不能仅因为用户消息里出现相似词语就选择 Skill；宁可不选，也不要误选。\n"
+                "候选 Skill：\n"
+                + json.dumps(_router_summaries(candidates), ensure_ascii=False, separators=(",", ":"))
+            ),
+        },
+        {"role": "user", "content": message},
+    ]
+    try:
+        completion = _complete_chat_tracked(
+            LLMGateway(),
+            router_messages,
+            state,
+            user_id=user.id,
+            biz_id=f"agent_route:{user.id}",
+        )
+    except AppError as exc:
+        state.setdefault("errors", []).append(
+            {"stage": "skill_router", "error": exc.message}
+        )
+        if exc.code == 42902:
+            raise
+        return []
+    except LLMServiceError as exc:
+        state.setdefault("errors", []).append(
+            {"stage": "skill_router", "error": f"模型服务异常：{exc}"[:500]}
+        )
+        return []
+    except Exception as exc:
+        state.setdefault("errors", []).append(
+            {"stage": "skill_router", "error": f"动态 Skill 路由失败：{exc}"[:500]}
+        )
+        return []
+
+    payload = _extract_json_object(completion.content)
+    if payload is None:
+        state.setdefault("errors", []).append(
+            {
+                "stage": "skill_router",
+                "error": "动态 Skill 路由输出不是合法 JSON，回退资讯工作流",
+                "raw_output_excerpt": _truncate(str(completion.content or ""), 300),
+            }
+        )
+        state["route"] = {
+            "mode": "auto",
+            "candidate_skill_ids": candidate_ids,
+            "selected_skill_ids": [],
+        }
+        return []
+
+    raw_ids = payload.get("skill_ids")
+    if raw_ids is None and isinstance(payload.get("skill_id"), str):
+        raw_ids = [payload["skill_id"]]
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    if not isinstance(raw_ids, list):
+        raw_ids = []
+
+    by_id = {str(item["skill_id"]): item for item in candidates}
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
+    invalid_ids: list[str] = []
+    for raw_id in raw_ids:
+        sid = str(raw_id or "").strip()
+        if not sid or sid in selected_ids:
+            continue
+        candidate = by_id.get(sid)
+        if candidate is None:
+            invalid_ids.append(sid)
+            continue
+        if len(selected) >= _ROUTER_MAX_SELECTED:
+            break
+        selected.append(candidate)
+        selected_ids.add(sid)
+    if invalid_ids:
+        state.setdefault("errors", []).append(
+            {
+                "stage": "skill_router",
+                "error": f"模型返回了不可用或未授权的 Skill：{', '.join(invalid_ids[:5])}",
+            }
+        )
+    state["route"] = {
+        "mode": "auto",
+        "candidate_skill_ids": candidate_ids,
+        "selected_skill_ids": [str(item["skill_id"]) for item in selected],
+    }
+    return selected
 
 
 def _build_system_prompt(
@@ -358,6 +506,42 @@ def _parse_action(
     return None
 
 
+def _complete_chat_tracked(
+    llm: LLMGateway,
+    messages: list[dict[str, str]],
+    state: dict[str, Any],
+    *,
+    user_id: int,
+    biz_id: str,
+) -> Any:
+    """调用一次非流式 LLM，并完成 Token 预扣、结算与用量累计。"""
+    hold = reserve_tokens(
+        user_id,
+        llm_call_reserve_tokens(),
+        biz_type="AGENT",
+        biz_id=biz_id,
+        idempotency_key=f"agent:{user_id}:{secrets.token_hex(8)}",
+    )
+    try:
+        completion = llm.complete_chat(messages)
+    except Exception:
+        release_hold(hold["id"])
+        raise
+    settle_hold(
+        hold["id"],
+        int(completion.prompt_tokens or 0)
+        + int(completion.completion_tokens or 0),
+    )
+    usage = state.setdefault("usage", {"prompt_tokens": 0, "completion_tokens": 0})
+    usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(
+        completion.prompt_tokens or 0
+    )
+    usage["completion_tokens"] = int(usage.get("completion_tokens", 0)) + int(
+        completion.completion_tokens or 0
+    )
+    return completion
+
+
 def _call_llm_json(
     llm: LLMGateway,
     messages: list[dict[str, str]],
@@ -371,29 +555,12 @@ def _call_llm_json(
     for attempt in range(2):
         if time.monotonic() > deadline:
             raise _RunTimeout()
-        hold = reserve_tokens(
-            user_id,
-            llm_call_reserve_tokens(),
-            biz_type="AGENT",
+        completion = _complete_chat_tracked(
+            llm,
+            messages,
+            state,
+            user_id=user_id,
             biz_id=f"agent_run:{state.get('run_id') or 'unknown'}",
-            idempotency_key=f"agent:{user_id}:{secrets.token_hex(8)}",
-        )
-        try:
-            completion = llm.complete_chat(messages)
-        except Exception:
-            release_hold(hold["id"])
-            raise
-        settle_hold(
-            hold["id"],
-            int(completion.prompt_tokens or 0)
-            + int(completion.completion_tokens or 0),
-        )
-        usage = state.setdefault("usage", {"prompt_tokens": 0, "completion_tokens": 0})
-        usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(
-            completion.prompt_tokens or 0
-        )
-        usage["completion_tokens"] = int(usage.get("completion_tokens", 0)) + int(
-            completion.completion_tokens or 0
         )
         parsed = _parse_action(completion.content, tools)
         if parsed is not None:
@@ -1230,6 +1397,7 @@ def _delegate_business_news(
     conversation_id: int,
     message: str,
     trace_id: str | None,
+    pre_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     run_id = _create_run(
         user_id=user.id,
@@ -1238,6 +1406,16 @@ def _delegate_business_news(
         trace_id=trace_id,
     )
     state = _base_state()
+    if pre_state:
+        pre_usage = pre_state.get("usage") or {}
+        state["usage"] = {
+            "prompt_tokens": int(pre_usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(pre_usage.get("completion_tokens") or 0),
+        }
+        if isinstance(pre_state.get("route"), dict):
+            state["route"] = pre_state["route"]
+        if pre_state.get("errors"):
+            state["errors"] = list(pre_state["errors"])[-5:]
     try:
         workflow_result = run_workflow(
             "business_news",
@@ -1263,7 +1441,13 @@ def _delegate_business_news(
     state["delegated_workflow_run_id"] = workflow_result.get("run_id")
     state["answer"] = str(wf_state.get("answer") or "")
     state["citations"] = wf_state.get("citations") or []
-    state["usage"] = wf_state.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0}
+    wf_usage = wf_state.get("usage") or {}
+    state["usage"] = {
+        "prompt_tokens": int(state["usage"].get("prompt_tokens") or 0)
+        + int(wf_usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(state["usage"].get("completion_tokens") or 0)
+        + int(wf_usage.get("completion_tokens") or 0),
+    }
     state["steps"] = [
         {
             "round": 1,
@@ -1275,7 +1459,9 @@ def _delegate_business_news(
         }
     ]
     if workflow_result.get("status") != "SUCCEEDED":
-        state["errors"] = list(wf_state.get("errors") or [])[-5:]
+        state["errors"] = list(state.get("errors") or []) + list(
+            wf_state.get("errors") or []
+        )[-5:]
         return _finish_run(
             run_id,
             status="FAILED",
@@ -1329,13 +1515,42 @@ def run_agent(
         _clear_pending(pending_run_id, "superseded")
 
     intent = detect_intent(text, skill_terms=_dynamic_skill_terms())
+    route_state: dict[str, Any] | None = None
+    auto_tools: list[dict[str, Any]] | None = None
     if intent == INTENT_NEWS:
-        return _delegate_business_news(
-            user=user,
-            conversation_id=conversation_id,
-            message=text,
-            trace_id=trace_id,
-        )
+        route_state = _base_state()
+        try:
+            selected_tools = _auto_select_dynamic_skills(user, text, route_state)
+        except AppError as exc:
+            run_id = _create_run(
+                user_id=user.id,
+                conversation_id=conversation_id,
+                intent=INTENT_NEWS,
+                trace_id=trace_id,
+            )
+            route_state["errors"].append({"stage": "skill_router", "error": exc.message})
+            route_state["answer"] = (
+                "Token 余额不足，本次未调用模型。请联系管理员充值后重试。"
+                if exc.code == 42902
+                else f"Agent 执行失败：{exc.message}"
+            )
+            return _finish_run(
+                run_id,
+                status="FAILED",
+                state=route_state,
+                trace_id=trace_id,
+            )
+        if selected_tools:
+            intent = INTENT_SKILL
+            auto_tools = selected_tools
+        else:
+            return _delegate_business_news(
+                user=user,
+                conversation_id=conversation_id,
+                message=text,
+                trace_id=trace_id,
+                pre_state=route_state,
+            )
     if intent == INTENT_UNSUPPORTED:
         run_id = _create_run(
             user_id=user.id,
@@ -1360,13 +1575,19 @@ def run_agent(
         intent=intent,
         trace_id=trace_id,
     )
-    state = _base_state()
+    state = route_state if route_state is not None else _base_state()
+    state["run_id"] = run_id
     try:
-        tools = (
-            _matching_skill_tools(user, text)
-            if intent == INTENT_SKILL
-            else _available_tools(user)
-        )
+        if auto_tools is not None:
+            tools = auto_tools
+        elif intent == INTENT_SKILL:
+            tools = _matching_skill_tools(user, text)
+            state["route"] = {
+                "mode": "explicit",
+                "selected_skill_ids": [str(item["skill_id"]) for item in tools],
+            }
+        else:
+            tools = _available_tools(user)
         status, answer = _run_subscription_loop(
             run_id=run_id,
             user=user,

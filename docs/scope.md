@@ -285,3 +285,17 @@
 - 实现：`skills/lifecycle.py` 支持 ADMIN 上传 ZIP 在线校验（路径穿越/加密/类型/体积/数量）、安装/递增版本升级/卸载，源码级编译加载适配器并清理旧模块缓存，无需重启；内置包禁止覆盖与卸载，失败自动恢复原包。新增 `skill_role_policies` 表与 `/skills/permissions`、`/skills/roles/{role}/permissions`，USER/SERVICE 权限可动态配置并立即作用于 Skill 调用、MCP `skill_list` 与 Agent 工具清单。Agent 新增 `SKILL` 显式点名路由；前端新增 `/skills` 管理页。
 - 边界：动态 Skill 运行于 FastAPI 进程内，不是安全沙箱，仅安装可信包；版本回滚仍只切 manifest，不隔离历史适配器文件；Agent 仅支持点名触发，未实现任意问题的通用 LLM 工具路由。真实浏览器上传/真实 Ollama 多步对话未复测。
 - 验证：新增 `test_dynamic_skill.py` 5 项，后端全量 `198 passed in 45.92s`，`compileall` 与 `npm run build` 通过。
+
+### 2026-12-24　Agent 动态 Skill 自动路由
+
+- 背景：此前动态 Skill 只有在用户明确点名 `skill_id` 或名称时才会进入 `SKILL` 工具循环；上传多个 Skill 后，普通自然语言请求不会自动选用。
+- 实现：在 `NEWS` 规则分支且用户存在已授权动态 Skill 时，先调用一次轻量 LLM 路由，从候选列表（`skill_id/name/description/instructions 截断/input_fields`）中选择 0～3 个；命中进入原 `SKILL` 6 轮工具循环且只暴露所选 Skill，未命中、非法/未授权 ID、非 JSON 或模型失败回退 `business_news`。路由调用复用 Token 预扣/结算/回滚并计入 `state.usage`，路由结果写入 `state.route`（`mode/candidate_skill_ids/selected_skill_ids`）；无动态 Skill 候选时不调用路由。
+- 边界：自动路由只覆盖动态上传 Skill，不改变订阅、竞品拒绝与 `business_news` 资讯工作流；尚未在真实 Ollama 上评估多 Skill 路由准确率，不做跨 Skill 任务分解。
+- 验证：新增 2 项离线测试（未点名自动路由并调用、非法选择回退 NEWS 且累计路由用量），后端全量 `200 passed in 49.75s`，`compileall` 通过。
+
+### 2026-12-24　外部 OpenAI 兼容 LLM 接入与 API 级限流
+
+- 背景：模型网关此前只支持本地 Ollama，外部模型配置未接入；错误码 42901 限流只有约定未实现。
+- 实现：`LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，外部 `/chat/completions` 非流式与 SSE 流式均接入，支持 Bearer API Key、超时、错误映射、`stream_options.include_usage` 和 usage 缺失时字符估算，调用方与 Token 账本不变。`core/rate_limit.py` 为进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`，且在检索/扣费前拦截。
+- 边界：未用真实外部 API Key 做在线联调；限流为单进程内存版，重启清零、多实例不共享；模型差异化计价与 Redis Lua/MySQL 尚未实现。
+- 验证：新增 `test_llm_gateway.py` 7 项与 `test_rate_limit.py` 3 项，后端全量 `210 passed in 48.21s`，`compileall` 通过。

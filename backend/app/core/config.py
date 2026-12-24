@@ -23,9 +23,15 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen3.5:9b"
     ollama_api_key: str = "ollama"
 
+    # 模型后端：auto = 配置了外部 URL+模型时用 external，否则用 ollama；
+    # 也可显式设置 ollama / external。
+    llm_provider: str = "auto"
     external_llm_base_url: str = ""
     external_llm_api_key: str = ""
     external_llm_model: str = ""
+    external_llm_timeout_seconds: float = 120.0
+    # 流式请求是否附带 stream_options.include_usage；不支持的服务商可关闭，usage 缺失时按字符估算。
+    external_llm_include_usage: bool = True
 
     # RAG / Embedding。BGE-M3 已在本机缓存；CPU 运行，给本地 9B 模型留出显存。
     embedding_model: str = "BAAI/bge-m3"
@@ -115,6 +121,11 @@ class Settings(BaseSettings):
 
     # Token 额度：新用户初始赠送，单次 LLM 调用按 num_ctx + max_tokens 保守预扣。
     initial_token_grant: int = 100000
+
+    # API 级限流（进程内滑动窗口）：聊天/工作流/Agent/立即执行订阅共用 llm 桶。
+    api_rate_limit_enabled: bool = True
+    api_rate_limit_per_minute: int = 60
+    api_rate_limit_window_seconds: int = 60
 
     # 动态 Skill 包上传限制：管理员上传 ZIP 后在线校验、安装并热加载。
     skill_package_max_bytes: int = 2_000_000

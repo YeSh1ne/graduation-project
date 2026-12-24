@@ -2,7 +2,7 @@
 
 > 项目：商业资讯与客户服务的 Agent 系统  
 > 更新日期：2026-12-24  
-> 本次主题：**会话归档交互修复（归档改用页内确认弹窗、归档请求防重复、保护会话列表刷新竞态，第 29 节）**；保留 2026-12-23 的动态接入 Skill（管理员上传 ZIP 在线校验/安装/升级/卸载，源码级热加载适配器；`skill_role_policies` 数据库化角色权限可按新权限授权 USER/SERVICE；MCP 与 Agent 可用工具动态联动；显式点名动态 Skill 进入通用工具循环；前端新增 `/skills` 管理页，第 28 节）、2026-12-22 的 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
+> 本次主题：**外部 OpenAI 兼容 LLM 接入 + API 级限流（`LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，外部 `/chat/completions` 非流式与 SSE 流式接入 Token 账本；新增进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅超限返回 429/42901 + `Retry-After`，第 31 节）**；保留 2026-12-24 的 Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
@@ -37,7 +37,13 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-24 会话归档交互修复（第 29 节）：用户反馈连续归档多个会话后点击归档偶发无反应，稍后重试恢复。核查后端 `DELETE /api/v1/sessions/{id}` 为幂等归档且开发库 `conversations` 历史归档记录状态正确，问题定位在前端：归档使用原生 `window.confirm`（连续弹窗会被浏览器限制/自动拒绝，表现为点击无反应），且归档成功后与后台 `refreshSessionsSilently()` 列表响应存在竞态，旧列表响应可能把已归档会话重新写回；同时归档请求无单飞保护。已改为聊天页内确认弹窗、归档进行中禁用按钮并显示“归档中…”，并用请求序号丢弃过期列表响应、归档成功后使在途列表刷新失效。后端未改，前端 `npm run build` 通过；未做真实浏览器多轮归档点击复测。
 
+2026-12-24 Agent 动态 Skill 自动路由（第 30 节）：在保留 `NEWS` 默认委托 `business_news` 的前提下，对未命中订阅意图、未点名动态 Skill 的普通请求增加一次轻量 LLM 路由：仅当当前用户存在已授权的动态上传 Skill 时才调用，模型从候选 `skill_id/name/description/instructions/input_fields` 中选择 0～3 个 Skill；选中后进入 `SKILL` 工具循环并只暴露所选 Skill，返回空数组、非法/未授权 ID、输出非 JSON 或模型调用失败时回退原 `business_news` 工作流。路由调用的 Token 预扣/结算/回滚复用现有账本并计入 `state.usage`，路由结果写入 `state.route`（`mode=auto/explicit`、候选与所选 ID）；显式点名仍走原确定性路由，不再调用路由模型。新增 2 项离线测试（自动选择并调用未点名动态 Skill、返回非法 Skill 回退 NEWS 且保留路由用量），后端全量 **`200 passed in 49.75s`**，`compileall` 通过；未做真实 Ollama 自动路由与前端端到端复测。
+
+2026-12-24 外部 OpenAI 兼容 LLM 接入与 API 级限流（第 31 节）：`LLMGateway` 增加 `provider` 路由（`LLM_PROVIDER=auto`：外部 URL+模型均配置时走 `external`，否则 `ollama`；支持显式 `ollama`/`external`），实现外部 `/chat/completions` 非流式与 SSE 流式解析（Bearer Key、timeout、`stream_options.include_usage`；usage 缺失时按字符保守估算；错误含 HTTP 状态码），流式/非流式 usage 继续由聊天、工作流、Agent 原 Token 账本结算；新增 `backend/app/core/rate_limit.py` 进程内滑动窗口限流，`/chat/stream`、`/workflows/{id}/run`、`/agent/run`、`/subscriptions/{id}/run` 共用用户级 `llm` 桶，默认 60 次/60 秒，超限抛 HTTP 429 / code 42901 并带 `Retry-After`。新增 `tests/test_llm_gateway.py` 7 项与 `tests/test_rate_limit.py` 3 项，后端全量 **`210 passed in 48.21s`**，`compileall` 通过；未用真实外部 API Key 联调，Redis Lua 预扣/多实例共享限流与 MySQL 迁移仍待后续。
+
 最近实际验证结果（按时间顺序）：
+- 2026-12-24 外部 LLM 网关与 API 限流后复测：`pytest -q` 为 **`210 passed in 48.21s`**（新增 `test_llm_gateway.py` 7 项、`test_rate_limit.py` 3 项）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未使用真实外部模型 API Key 做在线联调。
+- 2026-12-24 Agent 动态 Skill 自动路由后复测：`pytest -q` 为 **`200 passed in 49.75s`**（`test_dynamic_skill.py` 由 5 项增至 7 项，新增未点名自动路由与非法选择回退 NEWS 用例）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实 Ollama 路由与浏览器复测。
 - 2026-12-24 会话归档交互修复后复测：前端 `npm run build` 通过（`ChatView` 重新构建）；后端无改动，沿用 198 项测试口径。未做真实浏览器连续归档点击复测。
 - 2026-12-23 动态接入 Skill 后复测：`pytest -q` 为 **`198 passed in 45.92s`**（新增 `test_dynamic_skill.py` 5 项，覆盖热安装/升级重载/卸载、ZIP 路径穿越与类型校验、版本冲突与内置包保护、角色权限与 MCP 动态联动、Agent 点名路由与管理接口鉴权）；`compileall -q app` 通过；前端 `npm run build` 通过（新增 `SkillsView` 页面与管理员入口）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器上传与真实 Ollama 多步对话复测。
 - 2026-12-22 Token 账本与额度控制后复测：`pytest -q` 为 **`193 passed in 42.26s`**（新增 `test_token_ledger.py` 9 项）；`compileall -q app` 通过；前端 `npm run build` 通过（新增 `AccountView` 页面与聊天/订阅页导航入口）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。验证均为离线替身与临时 SQLite，未在真实 Ollama/浏览器/开发库上执行充值或扣费验收。
@@ -81,7 +87,7 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成（2026-12-23 动态接入与数据库化角色权限） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；**动态接入**：ADMIN 可上传 ZIP 在线安装/升级/卸载，源码级热加载适配器即时生效，ZIP 校验路径穿越/加密/类型/体积/数量；`skill_role_policies` 支持动态覆盖 USER/SERVICE 权限并立即驱动调用、Agent 与 MCP。详见第 21、22、28 节 |
 | 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
-| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，2026-12-23 增加动态 Skill 点名路由，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / SKILL / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；用户明确点名动态安装 Skill 的 `skill_id` 或名称时进入通用工具循环（`SKILL` 意图，工具清单按授权动态加载）；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26、28 节 |
+| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，2026-12-23 增加动态 Skill 点名路由，2026-12-24 增加动态 Skill 自动路由，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / SKILL / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；用户明确点名动态安装 Skill 的 `skill_id` 或名称时进入通用工具循环（`SKILL` 意图，工具清单按授权动态加载）；**2026-12-24 起未点名且存在已授权动态 Skill 时，先由轻量 LLM 路由从候选中自动选择 0～3 个 Skill，命中进入 `SKILL` 循环、未命中/非法/失败回退 `business_news`，路由调用计入 Token 用量，结果写入 `state.route`**；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26、28、30 节 |
 | 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
 | 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
 | 竞品工作流 | MVP 实施设计已细化，代码未实现 | 下一条为 `competitor_analysis`；2～4 实体、默认 3 维度、最多 12 次搜索、证据矩阵和专用 Prompt；当前工作流总数已达到 2 条（`business_news` + `subscription_digest`），但竞品分析本身仍未实现 |
@@ -91,7 +97,8 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 第三方消息推送 | 飞书适配器已实现（离线验证；用户口头确认真实验收） | 飞书自定义机器人 Webhook、纯文本、签名校验、Fernet 加密与掩码、投递失败重试、`claim_delivery` CAS、测试消息固定模板 + 60 秒冷却；库内存在 1 条 2026-12-19 19:13 CST 手动投递 `SUCCEEDED` 记录（`attempt_count=3`、`response_summary=success`、目标掩码 `****oken`）；脱敏证据待归档；钉钉/企业微信未实现 |
 | 传统售后客服 | 移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
-| 额度与 Redis | Token 账本已实现（数据库事务版）；Redis 预扣/限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `services/token_ledger.py`：条件 UPDATE 原子预扣、按实际 usage 结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣 `llm_num_ctx + llm_max_tokens`；已接入聊天 SSE、工作流 LLM 节点与 Agent 工具循环；新增 `/account/balance` 等 6 个接口与前端账户页。Redis Lua 预扣、API 级 42901 限流、MySQL 迁移压测仍待做（第 27 节） |
+| 额度与 Redis | Token 账本与 API 级内存限流已实现；Redis 预扣/多实例限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `services/token_ledger.py`：条件 UPDATE 原子预扣、按实际 usage 结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣 `llm_num_ctx + llm_max_tokens`；已接入聊天 SSE、工作流 LLM 节点与 Agent 工具循环；新增 `/account/balance` 等 6 个接口与前端账户页。2026-12-24 新增 `app/core/rate_limit.py` 进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`（第 31 节）。Redis Lua 预扣、多实例共享限流与 MySQL 迁移压测仍待做 |
+| 模型网关 | 已支持本地 Ollama 与外部 OpenAI 兼容模型切换（2026-12-24，离线验证） | `LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，`auto` 仅在配置 `EXTERNAL_LLM_BASE_URL` 与 `EXTERNAL_LLM_MODEL` 时启用外部模型；外部 `/chat/completions` 支持非流式与 SSE 流式、Bearer API Key、`stream_options.include_usage`、超时与错误映射，usage 缺失时按字符估算；流式/非流式 usage 继续走 Token 账本结算。未做真实外部 API 联调，模型差异化计价尚未实现（仍按 total tokens 1:1 扣额度） |
 | 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账；新增 `/skills`“Skill 管理”页（仅 ADMIN 可见入口）：上传 ZIP 安装/升级、包列表、启停、卸载、USER/SERVICE 权限勾选保存；工作流管理与评测管理页尚未实现 |
 | 正式评测 | 尚未开始建集 | 需要 150～200 题及 E1～E6 实验记录；当前示例数据只是离线 fixture |
 | 最终部署 | 未完成新机器验收 | 当前开发环境不依赖 MySQL/Redis/Docker；最终仍需按范围文档验证 |
@@ -1655,3 +1662,63 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 前端 `npm run build` 通过；后端未改动，沿用最近一次全量 `198 passed` 口径。
 - 未做真实浏览器连续归档多轮点击复测；需重启前端 dev server（或使用新构建）后验证：连续归档多个会话均弹出页内弹窗、每次点击有反馈、列表中被归档项不会回跳、归档当前会话后进入空白新会话。
 - 该修复只解决前端交互与刷新竞态；会话归档仍为软删除（`status=ARCHIVED`），暂无“查看已归档/恢复会话”前端入口。
+
+## 30. Agent 动态 Skill 自动路由（2026-12-24）
+
+### 30.1 背景与目标
+
+- 第 28 节实现的 `SKILL` 意图只支持“用户明确点名 `skill_id` 或名称”，上传多个动态 Skill 后，普通自然语言请求不会自动选用；用户要求继续开发功能，MCP 与评测集暂缓，因此本轮补齐动态 Skill 的自动选择，同时不改变现有 `business_news` 资讯工作流和订阅意图的既有行为。
+- 方案：只有当前用户存在**已授权且来源为 `uploaded`** 的动态 Skill 时，对普通 `NEWS` 请求增加一次轻量 LLM 路由；路由从候选中选出 0～3 个 Skill。命中则进入 `SKILL` 多步工具循环并只暴露所选 Skill；不命中、输出非法或模型调用失败则回退 `business_news`。没有已授权动态 Skill 时不调用路由，不增加任何请求或 Token 开销。
+
+### 30.2 实现内容
+
+- `backend/app/agent/runtime.py`：
+  - 抽取 `_complete_chat_tracked()` 统一完成 LLM 调用的 Token 预扣、失败回滚、结算与 `state.usage` 累计；`_call_llm_json()` 与新增路由共用，避免重复账本逻辑。
+  - 新增 `_dynamic_skill_candidates(user)`（复用 `_available_tools`，仅 `source == "uploaded"`）、`_router_summaries()`（候选仅暴露 `skill_id/name/description/instructions 前 500 字/input_fields`）与 `_auto_select_dynamic_skills(user, message, state)`。
+  - 路由 Prompt 要求只返回 `{"skill_ids":[...]}` 或 `{"skill_ids":[]}`；最多选 3 个（`_ROUTER_MAX_SELECTED=3`，最多展示 20 个候选）；对模型输出的非 JSON、缺失字段、不可用/未授权 `skill_id` 做校验与过滤，非法项记入 `state.errors`，最终 0 个有效选择即回退资讯工作流。
+  - `run_agent()`：`NEWS` 分支先尝试自动路由；命中后把本次运行 `intent` 改为 `SKILL`，并把路由阶段的 `route_state`（含路由 Token 用量）带入工具循环；未命中调用 `_delegate_business_news(..., pre_state=route_state)`，在资讯运行状态中合并路由用量、`state.route` 与路由错误。路由遇到 Token 余额不足 `42902` 时直接创建 `NEWS` 失败运行并返回余额不足说明。
+  - `state.route` 记录 `mode`（`auto` / `explicit`）、`candidate_skill_ids`（仅自动路由）与 `selected_skill_ids`；原显式点名分支也写入 `mode=explicit` 便于审计。`state["run_id"]=run_id` 供后续 LLM Token 账本 `biz_id` 使用。
+  - 复用原 6 轮工具循环、写操作确认门、敏感参数拦截、可选 `null` 清理与失败禁止声称成功等护栏；路由不改变 `detect_intent` 的确定性优先级（SUBSCRIPTION → UNSUPPORTED → 显式点名 SKILL → NEWS）。
+- 测试 `backend/tests/test_dynamic_skill.py` 新增 2 项：
+  1. `test_agent_auto_routes_unnamed_dynamic_skill`：上传需要 `echo:run` 权限的动态 Skill 并授权 USER，用户消息不包含 Skill 名称，模型返回 `skill_ids` 后自动进入 `SKILL` 循环调用工具并成功回答；断言 3 次 LLM 调用（路由 + 工具 + 总结）、路由 Prompt 包含候选、`state.route` 与 `usage` 包含路由调用（30/15 tokens）。
+  2. `test_agent_auto_router_invalid_skill_falls_back_to_news`：路由返回不存在的 `ghost_skill`，自动回退 `business_news`，`intent=NEWS`，保留路由+工作流累计用量（30/13 tokens）与“不可用或未授权”错误记录，且只调用一次路由模型。
+
+### 30.3 验证与已知边界
+
+- 后端全量：`pytest -q` → **`200 passed in 49.75s`**（原 198 + 新增 2）；`python -m compileall -q app` 通过；测试后已恢复 `data/logs/mcp_audit.jsonl`。
+- 未执行：真实 Ollama 下的自动路由准确率验证、多个动态 Skill 相似描述的误选评估、浏览器端到端。
+- 边界：路由只看动态上传且有权限的 Skill，不把内置 `news_search`/`subscription_search` 纳入自由选择（仍由规则/工作流处理）；仅选 0～3 个 Skill，不做跨 Skill 的任务分解编排；路由失败或输出非 JSON 时会静默回退资讯工作流并在 `state.errors` 留痕，可能多消耗一次路由 Token。下一步可做外部 OpenAI 兼容 LLM 接入与真实 API 级 42901 限流/Redis Lua 预扣/MySQL 迁移验证，或补前端面向前端的 Skill 自动路由测试与归档/恢复会话入口；评测集按用户要求放到全部功能收尾后再做。
+
+## 31. 外部 OpenAI 兼容 LLM 接入与 API 级限流（2026-12-24）
+
+### 31.1 背景
+
+- 此前 `LLMGateway` 只调用本地 Ollama `/api/chat`，`external_llm_base_url/api_key/model` 只是配置字段；`docs/api.md` 中 42901 限流也只有错误码约定未实现。用户要求跳过 MCP 与评测集、继续开发功能，因此本轮补齐模型网关切换与 API 级限流。
+
+### 31.2 外部模型网关实现（`backend/app/services/llm_gateway.py`）
+
+- 配置（`backend/app/core/config.py` + `.env.example`）：新增 `llm_provider`（默认 `auto`）、`external_llm_timeout_seconds`（默认 120）、`external_llm_include_usage`（默认 true）。
+  - `auto`：`external_llm_base_url` 与 `external_llm_model` 都非空时选 `external`，否则 `ollama`；
+  - 显式 `ollama` / `external` 可强制切换；`external` 下 API Key 可为空（兼容本地 vLLM 等无需鉴权的兼容服务）。
+- `LLMGateway(model=None, *, provider=None)`：
+  - `self.provider = resolve_llm_provider(provider)`，默认模型按 provider 取 `external_llm_model` 或 `ollama_model`；
+  - 外部 URL 解析：`https://host/v1` → `https://host/v1/chat/completions`；已以 `/chat/completions` 结尾则原样使用；否则补 `/v1/chat/completions`；
+  - 请求头 `Content-Type: application/json`，配置了 API Key 时加 `Authorization: Bearer <key>`；
+  - 请求体：`model/messages/stream/temperature/max_tokens`，流式且 `external_llm_include_usage=true` 时附 `stream_options={"include_usage": true}`。
+- 非流式 `_complete_external`：`httpx.post`，HTTP >=400 抛 `LLMServiceError("外部模型 HTTP ...")`；解析 `choices[0].message.content`（兼容 content 为文本数组）与 `usage.prompt_tokens/completion_tokens`、`finish_reason`；响应缺少 usage 时按字符估算（ASCII 4 字符≈1 token，非 ASCII 1 字符≈1 token）；响应含 `error` 或缺 `choices` 抛 `LLMServiceError`。
+- 流式 `_stream_external`：`httpx.AsyncClient.stream("POST", ...)` 读取 SSE `data:` 行；忽略空行/注释/`event:`；`[DONE]` 或 `finish_reason` 视为完成标记，流提前结束抛 `LLMServiceError`；逐块产出 `LLMEvent(type="token")`，流末产出 `usage` 与 `done` 事件；`usage` 缺失同样按字符保守估算，避免外部调用结算为 0（估算仅保底，不等同服务商账单）。
+- 既有调用方无需改动：聊天 SSE（`chat.py`）、工作流 LLM 节点（`workflows/engine.py`）、Agent 循环与自动路由（`agent/runtime.py`）继续使用同一个 `LLMGateway` 与 Token 预扣/结算/回滚链路。模型差异化计价（按 prompt/completion 单价折算额度）尚未实现，当前仍按总 token 1:1 扣减额度。
+
+### 31.3 API 级限流（`backend/app/core/rate_limit.py`）
+
+- 进程内滑动窗口 `InMemorySlidingWindowLimiter`（线程锁 + 每 key 时间戳队列 + 定期清理空闲 key），配置项：`api_rate_limit_enabled`（默认 true）、`api_rate_limit_per_minute`（默认 60）、`api_rate_limit_window_seconds`（默认 60）。
+- `enforce_api_rate_limit(user, bucket="llm")`：按 `"{bucket}:{user.id}"` 计数，超限抛 `AppError(429, 42901, "请求过于频繁，请稍后重试", data={bucket, limit, window_seconds, retry_after}, headers={"Retry-After": "<秒>"})`，由统一异常处理器输出。
+- 接入点（共用 `llm` 桶）：`POST /api/v1/chat/stream`、`POST /api/v1/workflows/{workflow_id}/run`、`POST /api/v1/agent/run`、`POST /api/v1/subscriptions/{subscription_id}/run`；在读库/检索/创建消息/预扣 Token 之前执行，超限不会产生消息、运行记录或预扣流水。调度器后台运行与普通查询接口不限流；MCP 继续使用其独立 60 次/分钟限流。
+- 边界：限流状态仅当前进程内存，重启清零、多实例不共享；`Retry-After` 为滑出窗口的剩余秒数（向上取整，至少 1 秒）；不是 Redis 分布式令牌桶。
+
+### 31.4 测试与验证
+
+- 新增 `backend/tests/test_llm_gateway.py` 7 项：`auto` 选择 external/ollama、显式 `ollama` 覆盖、外部非流式请求头/URL/请求体/usage 解析、完整 URL 且无 API Key、HTTP 401 抛错、SSE token/usage/done 解析与 `stream_options` 透传、usage 缺失字符估算、流提前结束抛错（全部 HTTP/AsyncClient 替身，不访问外网）。
+- 新增 `backend/tests/test_rate_limit.py` 3 项：滑动窗口超限抛 429/42901 且带 `Retry-After`、关闭限流直接放行、真实接口 `/api/v1/agent/run` 第一次 200、第二次 429/42901（`limit=1`）。
+- 全量：`pytest -q` → **`210 passed in 48.21s`**（原 200 + 10）；`python -m compileall -q app` 通过；测试后已恢复 `data/logs/mcp_audit.jsonl`。
+- 未执行：真实外部 OpenAI 兼容服务联调（无 Key）、外部服务 SSE 真实断流/超时演练、分布式 Redis Lua 预扣与多实例限流、MySQL 8 迁移与 E4 并发压测。下一步可做模型差异化计价、Redis Lua 预扣/共享限流、管理员模型配置页或归档会话查看/恢复功能；评测集按用户要求待功能全部收尾后再做。
