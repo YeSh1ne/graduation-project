@@ -216,11 +216,11 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 - `subscription_manage 1.3.0`：`data_scope=self`、权限 `subscription:manage`，支持 `list/get/create/update/set_enabled/disable/delete`；入参不接收 Webhook/密钥，`create` 只能复制当前用户既有订阅的加密投递配置（无可用目标返回 `NEED_DELIVERY_TARGET`），`request_key` 幂等，写动作默认 `confirm=false` 只返回预览，`confirm=true` 才落库；`delete` 在确认后彻底删除订阅及其运行/投递记录，执行或投递中拒绝删除；不允许修改投递目标；固定时刻必须用 Cron（如每天早上 9 点=`0 9 * * *`），预览与结果返回中文 `schedule_label`；
 - `notification_push 1.1.0`：`data_scope=self`、权限 `notification:push`，支持 `send_test/retry_delivery/get_delivery`；`send_test` 只发固定模板并带 60 秒冷却与 `request_key` 幂等，`retry_delivery` 仅对 `FAILED` 且所属运行 `DELIVERY_FAILED` 的投递生效，复用 `claim_delivery` CAS 防止并发重复发送；入参不接收 Webhook/文本/接收人。
 
-历史实验骨架 `cs_faq` 的适配器、manifest、测试与开发库记录已于 2026-12-20 删除。权限按角色授予：`USER` 拥有 `news:search`、`subscription:manage`、`notification:push`；`SERVICE`（MCP 调用）仅有 `news:search`；`ADMIN` 放行全部权限。`data_scope=self` 的 Skill 无法在无用户身份时调用（40302）。
+历史实验骨架 `cs_faq` 的适配器、manifest、测试与开发库记录已于 2026-12-20 删除。权限默认按角色授予：`USER` 拥有 `news:search`、`subscription:manage`、`notification:push`；`SERVICE`（MCP 调用）仅有 `news:search`；`ADMIN` 放行全部权限；`2026-12-23` 起 USER/SERVICE 权限可由管理员通过接口动态覆盖并立即生效。`data_scope=self` 的 Skill 无法在无用户身份时调用（40302）。
 
 `/api/v1/skills` 提供列表、详情、注册、启停、版本列表、版本回滚、调用与审计。USER 可查看和调用启用项，ADMIN 才能注册、启停、切换版本和查看调用记录。每次执行校验输入输出 JSON Schema，记录版本、用户、trace_id、耗时与 OK/ERROR/TIMEOUT 状态；重启加载内置清单不会重新启用管理员已停用的 Skill。
 
-新增 Skill 只需在 `app/skills/packages/<skill_id>/` 增加 `SKILL.md` 与 `manifest.json` 并部署适配器，不需要修改 Agent 核心。MCP 使用通用 `skill_list`、`skill_invoke` 暴露同一 Registry，其中 `skill_list` 只返回 `data_scope != "self"` 且权限被 `SERVICE` 覆盖的 Skill（当前为 `news_search`、`subscription_search`）；`skill_invoke` 以 `SERVICE` 身份执行，调用 `subscription_manage`/`notification_push` 返回 40302。REST 可独立调用全部 4 个 Skill，聊天页“智能体模式”通过 P2 Agent Runtime 调用这些 Skill（默认关闭，关闭时仍走原 SSE）。
+**动态 Skill 接入（2026-12-23）**：新增 `app/skills/lifecycle.py` 与管理员接口 `GET /skills/packages`、`POST /skills/install`（multipart ZIP）、`DELETE /skills/{skill_id}/package`、`GET /skills/permissions`、`PUT /skills/roles/{role}/permissions`。管理员上传符合包规范（`SKILL.md + manifest.json + scripts/adapter.py`）的 ZIP 后，服务校验路径穿越、加密文件、文件类型/体积/数量与 manifest 一致性，原子替换目录并源码级编译加载适配器，无需重启即可调用；同版本重复上传返回 409/40904，内置包禁止上传覆盖与卸载，升级失败自动恢复旧包。角色权限保存在 `skill_role_policies`，USER/SERVICE 可动态覆盖并在 Skill 调用、MCP `skill_list` 与 Agent 可用工具清单中立即生效；ADMIN 始终全部放行。Agent 仅对**明确点名**动态 Skill 的 `skill_id` 或名称走 `SKILL` 通用工具循环，未点名仍走原 NEWS 工作流。注意：Skill 适配器运行在 FastAPI 进程内，无沙箱隔离，只应安装可信代码。
 
 ## 商业资讯工作流（2026-12-19）
 

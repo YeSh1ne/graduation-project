@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import re
+import sys
 import time
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
@@ -17,20 +19,93 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.db import SessionLocal
-from app.db.models import Skill, SkillVersion, ToolCall
+from app.db.models import Skill, SkillRolePolicy, SkillVersion, ToolCall
 from app.skills.base import SkillContext
 from app.skills.manifest import SkillManifest
 from app.skills.package import SkillPackage, iter_skill_packages
 
-_PACKAGE_DIR = Path(__file__).resolve().parent / "packages"
+PACKAGE_DIR = Path(__file__).resolve().parent / "packages"
+_PACKAGE_DIR = PACKAGE_DIR
 _EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="skill")
 _PACKAGE_CACHE: dict[str, SkillPackage] = {}
-# 按角色授予权限；ADMIN 在 _check_permissions 中直接放行全部权限。
-# SERVICE（MCP 调用）不授予订阅管理与消息推送权限。
-ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
+# 默认角色权限；数据库 `skill_role_policies` 存在对应角色记录时以数据库策略为准。
+# ADMIN 在 _check_permissions 中直接放行全部权限。
+DEFAULT_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "USER": frozenset({"news:search", "subscription:manage", "notification:push"}),
     "SERVICE": frozenset({"news:search"}),
 }
+# 兼容旧调用方与文档命名；运行时实际授权请调用 get_role_permissions()。
+ROLE_PERMISSIONS = DEFAULT_ROLE_PERMISSIONS
+_MUTABLE_ROLES = ("USER", "SERVICE")
+_PERMISSION_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}:[a-z][a-z0-9_.-]{0,63}$")
+_MAX_PERMISSIONS_PER_ROLE = 64
+
+
+def get_role_permissions(role: str) -> frozenset[str]:
+    """读取角色权限；有数据库策略时以策略为准，否则回退内置默认值。"""
+    normalized = str(role or "").upper()
+    if normalized in _MUTABLE_ROLES:
+        try:
+            with SessionLocal() as db:
+                row = db.scalar(
+                    select(SkillRolePolicy).where(SkillRolePolicy.role == normalized)
+                )
+                if row is not None:
+                    return frozenset(str(item) for item in (row.permissions or []))
+        except Exception:
+            # 应用启动早期或未建表时仍允许使用默认权限；建表后立即以数据库为准。
+            pass
+    return DEFAULT_ROLE_PERMISSIONS.get(normalized, frozenset())
+
+
+def list_role_permissions() -> dict[str, Any]:
+    """返回可编辑角色权限、默认值与当前所有 Skill 声明的权限集合。"""
+    available: set[str] = set()
+    for defaults in DEFAULT_ROLE_PERMISSIONS.values():
+        available.update(defaults)
+    for manifest in list_skills(include_disabled=True):
+        available.update(str(item) for item in manifest.get("permissions", []))
+    return {
+        "roles": {role: sorted(get_role_permissions(role)) for role in _MUTABLE_ROLES},
+        "defaults": {role: sorted(values) for role, values in DEFAULT_ROLE_PERMISSIONS.items()},
+        "available": sorted(available),
+        "admin_bypass": True,
+    }
+
+
+def set_role_permissions(role: str, permissions: list[str]) -> dict[str, Any]:
+    """覆盖某个非管理员角色的 Skill 权限集合（允许为空列表）。"""
+    normalized_role = str(role or "").upper()
+    if normalized_role not in _MUTABLE_ROLES:
+        raise AppError(400, 40001, "仅支持配置 USER 或 SERVICE 角色权限")
+    cleaned: list[str] = []
+    for raw in permissions:
+        permission = str(raw or "").strip()
+        if not permission or not _PERMISSION_RE.fullmatch(permission):
+            raise AppError(
+                400,
+                40001,
+                "权限名格式无效，应形如 domain:action（小写字母、数字、点、横线或下划线）",
+                {"permission": permission},
+            )
+        if permission not in cleaned:
+            cleaned.append(permission)
+    if len(cleaned) > _MAX_PERMISSIONS_PER_ROLE:
+        raise AppError(400, 40001, f"单个角色最多配置 {_MAX_PERMISSIONS_PER_ROLE} 项权限")
+    cleaned.sort()
+    with SessionLocal() as db:
+        row = db.scalar(
+            select(SkillRolePolicy).where(SkillRolePolicy.role == normalized_role)
+        )
+        if row is None:
+            db.add(SkillRolePolicy(role=normalized_role, permissions=cleaned))
+        else:
+            row.permissions = cleaned
+        db.commit()
+    return {
+        "role": normalized_role,
+        "permissions": sorted(get_role_permissions(normalized_role)),
+    }
 
 
 def is_mcp_callable(manifest: Mapping[str, Any]) -> bool:
@@ -38,7 +113,7 @@ def is_mcp_callable(manifest: Mapping[str, Any]) -> bool:
     if manifest.get("data_scope") == "self":
         return False
     permissions = set(manifest.get("permissions", []))
-    return permissions <= ROLE_PERMISSIONS["SERVICE"]
+    return permissions <= get_role_permissions("SERVICE")
 
 
 def _load_entry(entry: str):
@@ -97,6 +172,10 @@ def _skill_dict(db: Session, skill: Skill) -> dict[str, Any]:
     package = _PACKAGE_CACHE.get(skill.skill_id)
     if package is not None:
         manifest["instructions"] = package.body
+    manifest["package_installed"] = package is not None or (
+        PACKAGE_DIR / skill.skill_id
+    ).is_dir()
+    manifest["source"] = "builtin" if skill.owner_name == "builtin" else "uploaded"
     return manifest
 
 
@@ -113,10 +192,42 @@ def _refresh_package_cache() -> None:
         _PACKAGE_CACHE[package.name] = package
 
 
+def refresh_skill_package(skill_id: str) -> SkillPackage | None:
+    """重新读取单个 Skill 包并更新缓存；目录不存在时移除缓存项。"""
+    directory = PACKAGE_DIR / skill_id
+    if not directory.is_dir():
+        _PACKAGE_CACHE.pop(skill_id, None)
+        return None
+    from app.skills.package import load_skill_package
+
+    package = load_skill_package(directory)
+    if package.name != skill_id:
+        raise AppError(
+            400,
+            40002,
+            "Skill 包目录名必须与 SKILL.md 的 name 一致",
+            {"directory": skill_id, "name": package.name},
+        )
+    _PACKAGE_CACHE[skill_id] = package
+    return package
+
+
+def purge_skill_modules(skill_id: str) -> None:
+    """清理指定 Skill 的已导入 Python 模块，使新上传的适配器代码立即生效。"""
+    prefix = f"app.skills.packages.{skill_id}"
+    for name in list(sys.modules):
+        if name == prefix or name.startswith(prefix + "."):
+            sys.modules.pop(name, None)
+    importlib.invalidate_caches()
+
+
 def get_skill_instructions(skill_id: str) -> str | None:
     """读取 Skill 的 SKILL.md 正文；未找到包时返回 None。"""
-    if not _PACKAGE_CACHE:
-        _refresh_package_cache()
+    if skill_id not in _PACKAGE_CACHE:
+        try:
+            refresh_skill_package(skill_id)
+        except AppError:
+            return None
     package = _PACKAGE_CACHE.get(skill_id)
     return package.body if package is not None else None
 
@@ -269,7 +380,7 @@ def _check_permissions(manifest: dict[str, Any], context: SkillContext) -> None:
         raise AppError(403, 40302, "该 Skill 需要已登录用户身份")
     if context.role == "ADMIN":
         return
-    granted = ROLE_PERMISSIONS.get(context.role, frozenset())
+    granted = get_role_permissions(context.role)
     missing = [item for item in manifest.get("permissions", []) if item not in granted]
     if missing:
         raise AppError(403, 40303, "没有调用该 Skill 的权限", {"missing": missing})

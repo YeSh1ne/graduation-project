@@ -173,6 +173,18 @@ class SkillVersion(Base):
     skill: Mapped["Skill"] = relationship(back_populates="versions")
 
 
+class SkillRolePolicy(Base, TimestampMixin):
+    """角色级 Skill 权限策略；存在记录即覆盖默认权限，允许管理员动态授予新 Skill 权限。"""
+
+    __tablename__ = "skill_role_policies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    role: Mapped[str] = mapped_column(
+        String(16), unique=True, index=True, nullable=False
+    )
+    permissions: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+
+
 class ToolCall(Base):
     __tablename__ = "tool_calls"
 

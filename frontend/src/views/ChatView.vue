@@ -125,6 +125,39 @@
           </svg>
         </router-link>
 
+        <router-link v-if="isAdmin" class="subscription-entry" :to="{ name: 'skills' }">
+          <span class="subscription-entry-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 3 3 8l9 5 9-5-9-5Z" />
+              <path d="m3 13 9 5 9-5" />
+              <path d="m3 18 9 5 9-5" />
+            </svg>
+          </span>
+          <span class="subscription-entry-copy">
+            <strong>Skill 管理</strong>
+            <small>动态安装 · 角色权限</small>
+          </span>
+          <svg
+            class="subscription-entry-arrow"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </router-link>
+
         <div class="session-label-row">
           <p class="sidebar-label">最近会话</p>
           <span class="session-count">{{ sessions.length }}</span>
@@ -159,8 +192,8 @@
                 class="session-archive"
                 title="归档会话"
                 :aria-label="`归档会话 ${session.title || '新会话'}`"
-                :disabled="busy"
-                @click="archiveSession(session)"
+                :disabled="busy || Boolean(archivingSessionId)"
+                @click="requestArchive(session)"
               >
                 <svg
                   viewBox="0 0 24 24"
@@ -380,6 +413,43 @@
         </footer>
       </main>
     </div>
+
+    <div
+      v-if="archiveTarget"
+      class="archive-overlay"
+      role="presentation"
+      @click.self="cancelArchive"
+    >
+      <div
+        class="archive-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="archive-dialog-title"
+      >
+        <h2 id="archive-dialog-title">归档会话</h2>
+        <p>
+          确定归档会话“{{ archiveTarget.title || '新会话' }}”吗？归档后将不再出现在会话列表中。
+        </p>
+        <div class="archive-dialog-actions">
+          <button
+            type="button"
+            class="archive-dialog-button archive-dialog-cancel"
+            :disabled="Boolean(archivingSessionId)"
+            @click="cancelArchive"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            class="archive-dialog-button archive-dialog-confirm"
+            :disabled="Boolean(archivingSessionId)"
+            @click="confirmArchive"
+          >
+            {{ archivingSessionId ? '归档中…' : '确定归档' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -405,6 +475,8 @@ const streaming = ref(false)
 const agentMode = ref(false)
 const agentRunning = ref(false)
 const sidebarOpen = ref(false)
+const archiveTarget = ref(null)
+const archivingSessionId = ref(null)
 const errorMessage = ref('')
 const messageScroller = ref(null)
 const textareaRef = ref(null)
@@ -414,6 +486,7 @@ const isMobile = ref(
 
 let abortController = null
 let mobileMediaQuery = null
+let sessionsRequestSeq = 0
 
 const samplePrompts = [
   '最近人工智能行业有哪些重要融资事件？',
@@ -465,6 +538,7 @@ const statusLabel = computed(() => {
 })
 
 const displayName = computed(() => auth.user?.username || 'demo')
+const isAdmin = computed(() => auth.user?.role === 'ADMIN')
 
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
 
@@ -555,12 +629,20 @@ function handleViewportChange(event) {
 }
 
 function handleEscape(event) {
-  if (event.key === 'Escape') sidebarOpen.value = false
+  if (event.key !== 'Escape') return
+  if (archiveTarget.value) {
+    cancelArchive()
+    return
+  }
+  sidebarOpen.value = false
 }
 
 async function refreshSessionsSilently() {
+  const seq = ++sessionsRequestSeq
   try {
     const data = await sessionsApi.list({ page: 1, pageSize: 100, includeArchived: false })
+    // 丢弃早于归档或其他刷新发出的过期响应，避免已归档会话被旧列表“复活”。
+    if (seq !== sessionsRequestSeq) return
     sessions.value = data?.items || []
   } catch (error) {
     if (handleAuthError(error)) return
@@ -569,9 +651,11 @@ async function refreshSessionsSilently() {
 }
 
 async function loadSessions(autoSelect = false) {
+  const seq = ++sessionsRequestSeq
   sessionsLoading.value = true
   try {
     const data = await sessionsApi.list({ page: 1, pageSize: 100, includeArchived: false })
+    if (seq !== sessionsRequestSeq) return
     sessions.value = data?.items || []
 
     if (activeSessionId.value && !sessions.value.some((item) => item.id === activeSessionId.value)) {
@@ -628,23 +712,40 @@ function createSession() {
   })
 }
 
-async function archiveSession(session) {
-  if (busy.value) return
-  const title = session.title || '新会话'
-  if (!window.confirm(`确定归档会话“${title}”吗？归档后将不再出现在会话列表中。`)) return
+function requestArchive(session) {
+  if (busy.value || archivingSessionId.value !== null) return
+  archiveTarget.value = session
+}
 
+function cancelArchive() {
+  if (archivingSessionId.value !== null) return
+  archiveTarget.value = null
+}
+
+async function confirmArchive() {
+  const session = archiveTarget.value
+  if (!session || busy.value || archivingSessionId.value !== null) return
+
+  archivingSessionId.value = session.id
+  errorMessage.value = ''
   try {
     await sessionsApi.archive(session.id)
+    // 使归档前发出的会话列表请求失效，防止旧响应把已归档会话重新放回列表。
+    sessionsRequestSeq += 1
     sessions.value = sessions.value.filter((item) => item.id !== session.id)
     if (activeSessionId.value === session.id) {
       activeSessionId.value = null
       messages.value = []
       errorMessage.value = ''
     }
+    archiveTarget.value = null
     sidebarOpen.value = false
   } catch (error) {
     if (handleAuthError(error)) return
     errorMessage.value = error?.message || '归档会话失败，请稍后重试。'
+    archiveTarget.value = null
+  } finally {
+    archivingSessionId.value = null
   }
 }
 
@@ -1866,6 +1967,84 @@ onBeforeUnmount(() => {
   color: #a63636;
   font-size: 12px;
   line-height: 1.65;
+}
+
+.archive-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(16, 26, 48, 0.42);
+  backdrop-filter: blur(3px);
+}
+
+.archive-dialog {
+  width: min(100%, 380px);
+  padding: 22px 22px 18px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 20px 55px rgba(16, 26, 48, 0.24);
+}
+
+.archive-dialog h2 {
+  margin: 0 0 8px;
+  color: #1e2b45;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.archive-dialog p {
+  margin: 0;
+  color: #5d6a82;
+  font-size: 13px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.archive-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.archive-dialog-button {
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.archive-dialog-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.archive-dialog-cancel {
+  border-color: #dce3f0;
+  background: #fff;
+  color: #43516b;
+}
+
+.archive-dialog-cancel:hover:not(:disabled) {
+  background: #f4f7fc;
+}
+
+.archive-dialog-confirm {
+  background: #c84b4b;
+  color: #fff;
+}
+
+.archive-dialog-confirm:hover:not(:disabled) {
+  background: #b33d3d;
 }
 
 @media (max-width: 1100px) and (min-width: 861px) {

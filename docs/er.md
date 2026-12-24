@@ -1,9 +1,9 @@
 # 数据库设计（ER）
 
-> 版本：v1.4　日期：2026-12-22  
+> 版本：v1.5　日期：2026-12-23  
 > 数据库：MySQL 8，字符集 `utf8mb4`，排序规则 `utf8mb4_0900_ai_ci`  
 > 对应模块：用户与会话、Token 账本、文档与知识库、Skill/工作流、商业订阅与第三方投递、Agent 运行记录  
-> 实现边界：`token_accounts`、`token_ledger`、`token_holds`（2026-12-22 Token 账本新增）、`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 的 `create_all` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
+> 实现边界：`token_accounts`、`token_ledger`、`token_holds`（2026-12-22）、`skill_role_policies`（2026-12-23 动态 Skill 权限策略）、`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 的 `create_all` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
 
 ## 1. 设计原则
 
@@ -163,6 +163,14 @@ erDiagram
         datetime created_at
     }
 
+    skill_role_policies {
+        bigint id PK
+        varchar role UK
+        json permissions
+        datetime created_at
+        datetime updated_at
+    }
+
     workflows {
         bigint id PK
         varchar workflow_id UK
@@ -276,9 +284,10 @@ erDiagram
 | `chunks` | 文档切片及向量定位 | `document_id + chunk_index` 唯一；`doc_version` 支持重建 |
 | `skills` | Skill 当前状态 | `skill_id` 唯一；`enabled` 控制启停 |
 | `skill_versions` | Skill 版本清单 | `skill_id + version` 唯一 |
+| `skill_role_policies` | 角色级 Skill 权限策略（2026-12-23 新增） | `role` 唯一，仅 USER / SERVICE；`permissions` 为该角色权限名 JSON 数组；表内无该角色记录时使用代码默认值（USER：`news:search/subscription:manage/notification:push`；SERVICE：`news:search`）；ADMIN 始终放行全部权限；由 `create_all` 自动建表 |
 | `workflows` | 工作流当前状态 | `workflow_id` 唯一；`enabled` 控制启停 |
 | `workflow_versions` | 工作流版本定义 | `workflow_id + version` 唯一 |
-| `agent_runs` | 已新增（2026-12-20）：`id`、`user_id`（FK users，索引）、`conversation_id`（可空 FK conversations，索引）、`status`（RUNNING/SUCCEEDED/WAITING_CONFIRMATION/MAX_ROUNDS/FAILED）、`intent`（SUBSCRIPTION/UNSUPPORTED/NEWS）、`state` JSON（steps/pending/answer/citations/usage/workflow_run_id 等）、`trace_id`、`started_at`、`finished_at`；由 `create_all` 自动建表，尚未写 Alembic 迁移 |
+| `agent_runs` | 已新增（2026-12-20）：`id`、`user_id`（FK users，索引）、`conversation_id`（可空 FK conversations，索引）、`status`（RUNNING/SUCCEEDED/WAITING_CONFIRMATION/MAX_ROUNDS/FAILED）、`intent`（SUBSCRIPTION/UNSUPPORTED/SKILL/NEWS）、`state` JSON（steps/pending/answer/citations/usage/workflow_run_id 等）、`trace_id`、`started_at`、`finished_at`；由 `create_all` 自动建表，尚未写 Alembic 迁移 |
 | `workflow_runs` | 工作流执行实例 | 保存运行状态与节点状态 JSON；`trace_id` 关联日志 |
 | `tool_calls` | Skill/工具调用记录 | 可按 `run_id`、`trace_id` 查询；记录耗时与状态 |
 | `subscriptions` | 用户商业订阅与投递配置 | 只属于对应用户；保存调度状态；Webhook/密钥密文保存；`request_key` 可空，`(user_id, request_key)` 唯一索引保证 Skill 创建幂等（同用户重复请求返回既有订阅） |
@@ -296,6 +305,7 @@ CREATE INDEX idx_token_holds_user_status ON token_holds(user_id, status);
 CREATE UNIQUE INDEX uk_documents_hash ON documents(content_hash);
 CREATE UNIQUE INDEX uk_chunks_doc_idx ON chunks(document_id, chunk_index);
 CREATE UNIQUE INDEX uk_skill_versions ON skill_versions(skill_id, version);
+CREATE UNIQUE INDEX uk_skill_role_policies_role ON skill_role_policies(role);
 CREATE UNIQUE INDEX uk_workflow_versions ON workflow_versions(workflow_id, version);
 CREATE UNIQUE INDEX uk_subscription_run_schedule ON subscription_runs(subscription_id, scheduled_at);
 CREATE UNIQUE INDEX ux_subscription_runs_active_key ON subscription_runs(active_key);

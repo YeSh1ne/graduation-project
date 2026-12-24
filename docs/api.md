@@ -1,7 +1,7 @@
 # 接口约定（REST / SSE / MCP）
 
-> 版本：v1.13　日期：2026-12-22  
-> 当前调整：新增 **Token 账本与额度控制**（`/account/balance`、`/account/ledger`、`/admin/recharge`、`/admin/accounts`、`/admin/ledger`、`/admin/accounts/{user_id}/reconcile`；聊天、工作流与智能体调用已接入预扣/结算/回滚，余额不足返回 HTTP 429 / code 42902，前端新增 `/account` 页面，详见 2.9 与 `handoff.md` 第 27 节）；保留 `subscription_manage 1.3.0` 中文固定时刻调度纠偏与订阅彻底删除能力  
+> 版本：v1.14　日期：2026-12-23  
+> 当前调整：新增 **Skill 动态接入与角色权限管理**（`/skills/install`、`/skills/packages`、`DELETE /skills/{skill_id}/package`、`/skills/permissions`、`PUT /skills/roles/{role}/permissions`；支持 ZIP 上传在线安装/升级/卸载与 USER/SERVICE 权限配置，详见 2.10 与 `handoff.md` 第 28 节）；保留 2026-12-22 的 Token 账本与额度控制（`/account/*`、`/admin/recharge` 等；余额不足 429/42902）与 `subscription_manage 1.3.0` 调度纠偏  
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
@@ -544,7 +544,24 @@ Content-Type: application/json
 - 单次 LLM 调用预扣 `LLM_NUM_CTX + LLM_MAX_TOKENS`（默认 5120），完成后按实际 `prompt_tokens + completion_tokens` 结算；失败/取消且没有 usage 时整笔回滚。
 - 聊天 `/chat/stream` 在检索与创建消息前预扣；余额不足返回 HTTP `429 + code=42902`，`data={balance, required}`，不创建会话/消息。工作流在创建运行前预检余额，不足返回 `429 / 42902`；Agent 工具循环余额不足时运行状态为 `FAILED` 并在回答中说明。
 
-### 2.10 管理端日志（建议）
+### 2.10 Skill 动态接入与角色权限（已实现，2026-12-23）
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| `GET` | `/skills?include_disabled=true` | 登录用户（仅 ADMIN 可见停用项） | 查看 Skill；普通用户只返回启用项 |
+| `GET` | `/skills/packages` | ADMIN | 列出磁盘所有 Skill 包及注册/启停/来源信息 |
+| `POST` | `/skills/install` | ADMIN | multipart 上传 `file`（`.zip`），校验后在线安装或升级并热加载，返回 201 + Skill 详情 |
+| `DELETE` | `/skills/{skill_id}/package` | ADMIN | 卸载动态上传 Skill（删除包目录与注册记录，保留历史调用审计）；内置 Skill 返回 `409 / 40904` |
+| `GET` | `/skills/permissions` | ADMIN | 返回 `roles`（USER/SERVICE 当前权限）、`defaults`、`available`、`admin_bypass` |
+| `PUT` | `/skills/roles/{role}/permissions` | ADMIN | 请求 `{"permissions": ["domain:action", ...]}`，覆盖 USER 或 SERVICE 权限，返回最新角色策略 |
+
+- ZIP 必须包含 `SKILL.md`、`manifest.json` 与入口脚本（通常 `scripts/adapter.py`）；`SKILL.md` 的 `name`、`manifest.skill_id` 与包名必须一致，`entry` 必须位于 `app.skills.packages.<skill_id>.scripts.*`。
+- 压缩包限制：默认 2MB、解压总量 10MB、最多 100 个文件；拒绝加密文件、绝对路径、`..`、非白名单后缀（`.py/.md/.json/.txt/.yaml/.yml/.csv/.toml`）。
+- 同一 `skill_id` 同版本重复上传返回 `409 / 40904`；`builtin` 内置包禁止上传覆盖与卸载；升级保留原有启停状态。
+- 角色默认权限仍为 USER=`news:search/subscription:manage/notification:push`、SERVICE=`news:search`；管理员保存新策略后立即影响 Skill 调用、MCP `skill_list` 与 Agent 可用工具清单；ADMIN 始终全部放行。
+- Agent 新增 `SKILL` 意图：用户消息明确点名动态上传 Skill 的 `skill_id` 或名称时，进入通用工具循环并只暴露被点名且有权限的工具；未点名仍走原 NEWS/SUBSCRIPTION/UNSUPPORTED 路由。
+
+### 2.11 管理端日志（建议）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|

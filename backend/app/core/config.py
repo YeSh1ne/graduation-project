@@ -116,6 +116,11 @@ class Settings(BaseSettings):
     # Token 额度：新用户初始赠送，单次 LLM 调用按 num_ctx + max_tokens 保守预扣。
     initial_token_grant: int = 100000
 
+    # 动态 Skill 包上传限制：管理员上传 ZIP 后在线校验、安装并热加载。
+    skill_package_max_bytes: int = 2_000_000
+    skill_package_max_uncompressed_bytes: int = 10_000_000
+    skill_package_max_files: int = 100
+
     jwt_secret: str = "change-me-in-dev-please-use-a-long-random-secret"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 120

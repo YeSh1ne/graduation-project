@@ -35,6 +35,15 @@
             </svg>
             订阅推送
           </span>
+          <router-link v-if="isAdmin" class="side-link" :to="{ name: 'skills' }">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3 3 8l9 5 9-5-9-5Z" />
+              <path d="m3 13 9 5 9-5" />
+              <path d="m3 18 9 5 9-5" />
+            </svg>
+            Skill 管理
+          </router-link>
         </nav>
 
         <div class="side-note">
@@ -650,6 +659,7 @@ const selected = computed(
 )
 const enabledCount = computed(() => subscriptions.value.filter((item) => item.enabled).length)
 const displayName = computed(() => auth.user?.username || 'demo')
+const isAdmin = computed(() => auth.user?.role === 'ADMIN')
 const userInitial = computed(() => displayName.value.slice(0, 1).toUpperCase())
 const roleName = computed(() => {
   const role = String(auth.user?.role || '').toLowerCase()

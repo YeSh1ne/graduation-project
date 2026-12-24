@@ -25,7 +25,8 @@ export function buildQuery(params = {}) {
 
 export async function request(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' }
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
+  if (body !== undefined && !isFormData) headers['Content-Type'] = 'application/json'
 
   const token = getStoredToken()
   if (token) headers.Authorization = `Bearer ${token}`
@@ -35,7 +36,12 @@ export async function request(path, { method = 'GET', body, signal } = {}) {
     response = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body:
+        body === undefined
+          ? undefined
+          : isFormData
+            ? body
+            : JSON.stringify(body),
       signal,
     })
   } catch (error) {

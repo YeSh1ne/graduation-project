@@ -23,6 +23,10 @@
             <span class="side-dot" aria-hidden="true"></span>
             账户与额度
           </span>
+          <router-link v-if="isAdmin" class="side-link" :to="{ name: 'skills' }">
+            <span class="side-dot" aria-hidden="true"></span>
+            Skill 管理
+          </router-link>
         </nav>
 
         <div class="side-note">

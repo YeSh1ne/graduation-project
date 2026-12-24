@@ -26,6 +26,11 @@ const router = createRouter({
       component: () => import('../views/AccountView.vue'),
     },
     {
+      path: '/skills',
+      name: 'skills',
+      component: () => import('../views/SkillsView.vue'),
+    },
+    {
       path: '/:pathMatch(.*)*',
       redirect: '/',
     },

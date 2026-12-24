@@ -1,8 +1,8 @@
 # 项目交接文档
 
 > 项目：商业资讯与客户服务的 Agent 系统  
-> 更新日期：2026-12-22  
-> 本次主题：**Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds` 三张表，原子预扣 → 按实际 usage 结算 → 失败/取消回滚 → 管理员模拟充值 → 对账；聊天 SSE、工作流 LLM 节点与 Agent 工具循环全部接入；余额不足返回 HTTP 429 / code 42902；前端新增“账户与额度”页与管理员模拟充值面板，第 27 节）**；保留 2026-12-22 的智能体订阅调度时间纠偏（`subscription_manage 1.3.0`，第 26 节）、2026-12-21 的订阅彻底删除功能（第 25 节）、智能体模式实测修复（第 23、24 节）、P2 Agent 多步工具循环与 Skill 包规范对齐（第 20～22 节）、P1 Skill 封装与 `cs_faq` 删除，以及 P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
+> 更新日期：2026-12-24  
+> 本次主题：**会话归档交互修复（归档改用页内确认弹窗、归档请求防重复、保护会话列表刷新竞态，第 29 节）**；保留 2026-12-23 的动态接入 Skill（管理员上传 ZIP 在线校验/安装/升级/卸载，源码级热加载适配器；`skill_role_policies` 数据库化角色权限可按新权限授权 USER/SERVICE；MCP 与 Agent 可用工具动态联动；显式点名动态 Skill 进入通用工具循环；前端新增 `/skills` 管理页，第 28 节）、2026-12-22 的 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
@@ -33,7 +33,13 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-22 Token 账本与额度控制（第 27 节）：新增 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `backend/app/services/token_ledger.py`（条件 UPDATE 原子预扣、按实际 usage 多退少补、失败/取消整笔回滚、管理员模拟充值幂等、流水/余额/活动预扣对账）；新用户注册赠送 `INITIAL_TOKEN_GRANT=100000`，单次 LLM 调用按 `llm_num_ctx + llm_max_tokens`（默认 5120）保守预扣。接入 `/chat/stream`（进入检索和创建消息前预扣，余额不足 HTTP 429 / code 42902，不产生消息；正常结束结算，模型失败/取消且无 usage 时回滚）、工作流 `llm` 节点（创建运行前预检余额，调用前后预扣/结算/回滚）与 Agent 工具循环每次 LLM 调用。新增 `GET /api/v1/account/balance`、`GET /api/v1/account/ledger`、`POST /api/v1/admin/recharge`、`GET /api/v1/admin/accounts`、`GET /api/v1/admin/ledger`、`GET /api/v1/admin/accounts/{user_id}/reconcile`；前端新增 `/account`“账户与额度”页，普通用户查看余额/冻结/流水，ADMIN 可模拟充值、查看用户流水并一键对账。新增 `backend/tests/test_token_ledger.py` 9 项（含 12 线程并发预扣不透支、幂等、回滚、429 不落消息、工作流/Agent 扣费），后端全量 **`193 passed in 42.26s`**，`compileall` 与前端 `npm run build` 通过；Redis Lua 预扣/限流与 MySQL 迁移验收仍未实现。
 
+2026-12-23 动态接入 Skill（第 28 节）：新增 `backend/app/skills/lifecycle.py` 与管理员接口，支持上传 ZIP 在线校验、安装、递增版本升级、卸载；校验 ZIP 路径穿越/加密文件/文件类型/体积/数量，要求 `SKILL.md + manifest.json + scripts/adapter.py` 一致，内置 Skill 禁止上传覆盖与卸载，同版本禁止重复安装；适配器从新包源码直接编译加载并清理旧模块，安装后无需重启即可调用，升级后立即执行新代码或失败回滚原包。新增 `skill_role_policies` 表与 `GET /api/v1/skills/permissions`、`PUT /api/v1/skills/roles/{role}/permissions`，USER/SERVICE 权限改为数据库策略优先并动态驱动 `invoke_skill`、Agent `_available_tools` 与 MCP `skill_list`。Agent 新增 `SKILL` 意图：用户明确点名动态安装 Skill 的 `skill_id` 或名称时进入通用工具循环；未点名时保持原 NEWS 路由。前端新增 `/skills` 管理页（上传安装、包列表/启停/卸载、USER/SERVICE 权限勾选保存），管理员在聊天/订阅/账户页可见入口。新增 `tests/test_dynamic_skill.py` 5 项，后端全量 **`198 passed in 45.92s`**，`compileall` 与前端 `npm run build` 通过；未做真实浏览器点击与真实模型端到端复测。
+
+2026-12-24 会话归档交互修复（第 29 节）：用户反馈连续归档多个会话后点击归档偶发无反应，稍后重试恢复。核查后端 `DELETE /api/v1/sessions/{id}` 为幂等归档且开发库 `conversations` 历史归档记录状态正确，问题定位在前端：归档使用原生 `window.confirm`（连续弹窗会被浏览器限制/自动拒绝，表现为点击无反应），且归档成功后与后台 `refreshSessionsSilently()` 列表响应存在竞态，旧列表响应可能把已归档会话重新写回；同时归档请求无单飞保护。已改为聊天页内确认弹窗、归档进行中禁用按钮并显示“归档中…”，并用请求序号丢弃过期列表响应、归档成功后使在途列表刷新失效。后端未改，前端 `npm run build` 通过；未做真实浏览器多轮归档点击复测。
+
 最近实际验证结果（按时间顺序）：
+- 2026-12-24 会话归档交互修复后复测：前端 `npm run build` 通过（`ChatView` 重新构建）；后端无改动，沿用 198 项测试口径。未做真实浏览器连续归档点击复测。
+- 2026-12-23 动态接入 Skill 后复测：`pytest -q` 为 **`198 passed in 45.92s`**（新增 `test_dynamic_skill.py` 5 项，覆盖热安装/升级重载/卸载、ZIP 路径穿越与类型校验、版本冲突与内置包保护、角色权限与 MCP 动态联动、Agent 点名路由与管理接口鉴权）；`compileall -q app` 通过；前端 `npm run build` 通过（新增 `SkillsView` 页面与管理员入口）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器上传与真实 Ollama 多步对话复测。
 - 2026-12-22 Token 账本与额度控制后复测：`pytest -q` 为 **`193 passed in 42.26s`**（新增 `test_token_ledger.py` 9 项）；`compileall -q app` 通过；前端 `npm run build` 通过（新增 `AccountView` 页面与聊天/订阅页导航入口）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。验证均为离线替身与临时 SQLite，未在真实 Ollama/浏览器/开发库上执行充值或扣费验收。
 - 2026-12-22 智能体订阅调度时间修复后复测：`pytest -q` 为 **`184 passed in 33.88s`**（新增 `test_schedule_parser.py` 16 项与 Agent Runtime 调度纠偏 2 项，Agent 专项 19 项）；`compileall -q app` 通过；前端 `npm run build` 通过；开发库已注册 `subscription_manage 1.3.0`，当前订阅为 id=3“小米公司信息追踪”（`interval/1d`）与 id=4“新能源汽车行业动态订阅”（`cron/0 9 * * *`，用户手动修正），均属于 user_id=2；本机 Ollama `127.0.0.1:11434` 拒绝连接，真实模型复测未执行。
 - 2026-12-21 订阅删除功能复测：`pytest -q` 为 **`166 passed in 30.71s`**（新增 REST 级联删除断言、P1 Skill 删除确认/越权/级联清理 1 项、Agent Runtime 删除确认门 1 项；P1 专项 13 项、Agent 专项 17 项）；`compileall -q app` 通过；前端 `npm run build` 通过；`data/logs/mcp_audit.jsonl` 已恢复。开发库启动后已注册 `subscription_manage 1.2.0`，现有订阅为 id=1/2/3（user_id=2）。
@@ -73,9 +79,9 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | MCP | 最小版本已完成 | 同进程 `/mcp`；API Key、限流、审计；`skill_list`、`skill_invoke` 动态 Skill 入口；`skill_list` 只返回 `data_scope != "self"` 且 `SERVICE` 有权限的 Skill（当前 `news_search`、`subscription_search`），不暴露订阅管理与消息推送 |
 | 前端 | 登录、聊天、订阅与账户页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；新增 `/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水与对账面板；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
-| Skill Registry | 第一版已完成（2026-12-20 权限升级、包规范对齐与适配器迁入） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 启动校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；REST/MCP 已接入，审计可关联工作流 `run_id`；`USER`：`news:search/subscription:manage/notification:push`，`SERVICE`：`news:search`，`ADMIN` 全部。详见第 21、22 节 |
+| Skill Registry | 第一版已完成（2026-12-23 动态接入与数据库化角色权限） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；**动态接入**：ADMIN 可上传 ZIP 在线安装/升级/卸载，源码级热加载适配器即时生效，ZIP 校验路径穿越/加密/类型/体积/数量；`skill_role_policies` 支持动态覆盖 USER/SERVICE 权限并立即驱动调用、Agent 与 MCP。详见第 21、22、28 节 |
 | 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
-| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26 节 |
+| Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，2026-12-23 增加动态 Skill 点名路由，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / SKILL / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；用户明确点名动态安装 Skill 的 `skill_id` 或名称时进入通用工具循环（`SKILL` 意图，工具清单按授权动态加载）；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26、28 节 |
 | 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
 | 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
 | 竞品工作流 | MVP 实施设计已细化，代码未实现 | 下一条为 `competitor_analysis`；2～4 实体、默认 3 维度、最多 12 次搜索、证据矩阵和专用 Prompt；当前工作流总数已达到 2 条（`business_news` + `subscription_digest`），但竞品分析本身仍未实现 |
@@ -86,7 +92,7 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 传统售后客服 | 移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
 | 额度与 Redis | Token 账本已实现（数据库事务版）；Redis 预扣/限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `services/token_ledger.py`：条件 UPDATE 原子预扣、按实际 usage 结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣 `llm_num_ctx + llm_max_tokens`；已接入聊天 SSE、工作流 LLM 节点与 Agent 工具循环；新增 `/account/balance` 等 6 个接口与前端账户页。Redis Lua 预扣、API 级 42901 限流、MySQL 迁移压测仍待做（第 27 节） |
-| 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账；独立 Skill/工作流管理页尚未实现，仍可通过现有 REST 接口管理 |
+| 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账；新增 `/skills`“Skill 管理”页（仅 ADMIN 可见入口）：上传 ZIP 安装/升级、包列表、启停、卸载、USER/SERVICE 权限勾选保存；工作流管理与评测管理页尚未实现 |
 | 正式评测 | 尚未开始建集 | 需要 150～200 题及 E1～E6 实验记录；当前示例数据只是离线 fixture |
 | 最终部署 | 未完成新机器验收 | 当前开发环境不依赖 MySQL/Redis/Docker；最终仍需按范围文档验证 |
 
@@ -1572,3 +1578,80 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 工作流/Agent 每次 LLM 调用独立预扣与结算；多轮 Agent 运行中途余额不足时已完成的调用照常结算，后续调用停止并返回上述余额不足说明。
 - 余额在服务端已强制校验；前端聊天输入区尚未提前禁用/提示余额不足，依赖后端 429 错误信息在消息气泡/错误横幅中展示。
 - 下一步功能建议依次为：① 启动本机 Ollama 后端做真实对话/智能体创建订阅的扣费与余额不足 429 复测，并在浏览器检查 `/account` 页与 ADMIN 充值；② 补 API 级限流（42901 + `Retry-After`，可先进程内令牌桶再 Redis）与 Redis Lua 预扣；③ 独立管理后台（Skill/工作流/账本统一页）或评测集与 Runner；④ MySQL 8 迁移与 E4 压测实验记录。
+
+## 28. 2026-12-23 动态接入 Skill（热安装/升级/卸载 + 角色权限动态化）
+
+### 28.1 背景与目标
+
+此前新增 Skill 必须把 Python 适配器部署到 `backend/app/skills/packages/<skill_id>/` 并重启后端，`ROLE_PERMISSIONS` 也硬编码在 `registry.py`，导致“其他类别 Skill”无法由管理员在线接入并授权。本轮按用户“继续开发功能，优先开发动态接入 skill”的要求，补齐**包生命周期管理 + 数据库化角色权限 + 管理员页面 + 显式点名路由**；不把动态安装宣称为安全沙箱（Skill 仍以 FastAPI 进程权限执行 Python 代码，仅管理员可安装可信包）。
+
+### 28.2 实现内容
+
+- **包生命周期服务** `backend/app/skills/lifecycle.py`：
+  - `install_skill_package(filename, content, owner_name)`：仅接受 `.zip`；限制压缩包 `skill_package_max_bytes=2MB`、解压总量 `skill_package_max_uncompressed_bytes=10MB`、文件数 `skill_package_max_files=100`（`core/config.py`）；拒绝加密文件、绝对路径、`..` 路径穿越、非白名单后缀（仅 `.py/.md/.json/.txt/.yaml/.yml/.csv/.toml`），跳过 `__MACOSX`/`__pycache__`/`.DS_Store`；支持 ZIP 根目录直接包含 `manifest.json` 或单一顶层目录包裹；用 `load_skill_package` 校验 `SKILL.md` frontmatter 与 `manifest.json` 一致性；将包移动到 `packages/<skill_id>/`，历史包先备份，任一步失败自动恢复旧目录、清理模块缓存并刷新包缓存。
+  - **热加载**：安装/升级时清理 `sys.modules` 中 `app.skills.packages.<skill_id>*`，删除新包 `__pycache__`，通过 `compile(source) + exec` 直接编译新包适配器源码并写入 `sys.modules`，绕过可能过期的 import 查找/pyc 缓存；随后做 `_load_entry` 健康检查并调用 `register_manifest`。升级后不重启即可执行新适配器代码（测试覆盖 v1 → v1.1 返回值立即切换）。
+  - **版本与内置保护**：同一 `skill_id` 同版本重复上传返回 409 / code 40904；已在数据库登记为 `builtin` 的内置包禁止上传覆盖；磁盘存在同名目录但数据库无记录也拒绝覆盖；升级时保留原有启停状态（`preserve_state`）。
+  - `uninstall_skill_package(skill_id)`：仅允许卸载 `owner_name != "builtin"` 的动态 Skill，删除包目录、缓存、模块与数据库 Skill/版本记录，**保留历史 `tool_calls` 审计**；内置 Skill 返回 409 / 40904。
+  - `list_installed_packages()`：返回磁盘所有包的 `skill_id/name/version/disk_version/description/permissions/data_scope/enabled/registered/source/owner_name`。
+- **角色权限数据库化**：
+  - `backend/app/db/models.py` 新增 `skill_role_policies`（`role` 唯一、`permissions` JSON 列表），由 `create_all` 自动创建；表内无该角色记录时回退默认值（USER：`news:search/subscription:manage/notification:push`；SERVICE：`news:search`）。
+  - `registry.py` 新增 `get_role_permissions(role)`、`list_role_permissions()`、`set_role_permissions(role, permissions)`；仅允许覆盖 USER / SERVICE，权限名格式 `domain:action`（小写字母/数字/点/横线/下划线，单角色最多 64 项，允许空列表）；ADMIN 始终全部放行。
+  - `_check_permissions`、`is_mcp_callable` 与 Agent Runtime `_available_tools` 改为实时读取 `get_role_permissions`，管理员保存后立即对调用、MCP `skill_list` 与 Agent 工具清单生效。
+- **REST 接口**（`backend/app/api/skills.py`，静态路由置于 `/{skill_id}` 之前）：
+  - `GET /api/v1/skills?include_disabled=true`：管理员可查看停用项；普通用户传参也只会看到启用项；
+  - `GET /api/v1/skills/packages`（ADMIN）：已安装包列表；
+  - `POST /api/v1/skills/install`（ADMIN，multipart `file`）：上传 ZIP 安装或升级，返回注册后的 Skill 详情（含 `instructions/package_installed/source`）；非 ZIP 或超限返回 400/40001；
+  - `DELETE /api/v1/skills/{skill_id}/package`（ADMIN）：卸载动态包；
+  - `GET /api/v1/skills/permissions`（ADMIN）、`PUT /api/v1/skills/roles/{role}/permissions`（ADMIN，请求 `{permissions: [...]}`）：查看/覆盖角色权限，返回最新角色策略与 `available` 权限集合。
+  - `RolePermissionsUpdate` 与 `SkillInvokeRequest` 定义在 `skills/manifest.py`；`manifest.py` 入口错误提示同步为包内脚本说明。
+- **Agent 通用工具循环入口**（`agent/intent.py`、`agent/runtime.py`）：
+  - 新增 `INTENT_SKILL = "SKILL"`；`detect_intent(message, skill_terms=...)` 在订阅词与竞品/渠道规则之后检查动态上传 Skill 的 `skill_id` 或名称，用户消息明确点名时返回 `SKILL`，否则保持原 NEWS 路由。
+  - `SKILL` 意图进入与 SUBSCRIPTION 相同的多步工具循环，但系统 Prompt 切换为通用 Skill 执行说明；工具清单 `_matching_skill_tools` 仅暴露被点名且当前角色有权限的动态 Skill（未命中则回退全部授权工具）。
+  - 这是**显式点名路由**，尚未实现“所有任意自然语言问题自动在所有 Skill 中自由选择工具”的通用 LLM 工具路由；未点名时仍走 NEWS 工作流。
+- **前端**：
+  - 新增 `frontend/src/api/skills.js`；`client.js` 支持 `FormData` 上传时不设置 JSON `Content-Type`、不序列化；
+  - 新增 `frontend/src/views/SkillsView.vue` 与路由 `/skills`：仅 ADMIN 展示上传 ZIP 安装/升级表单、已安装包表格（来源/版本/权限/作用域/启停/卸载）、USER/SERVICE 权限勾选与保存；普通用户看到管理员提示；导航入口仅在 ADMIN 的聊天页、订阅页、账户页显示；
+  - 上传失败、版本冲突、内置包保护等错误直接显示后端 `message`。
+
+### 28.3 验证结果
+
+- 新增 `backend/tests/test_dynamic_skill.py` 5 项：
+  1. 在线安装 v1.0.0 → 调用返回 v1 → 上传 v1.1.0 后**不重启**调用返回 v2 → 包列表体现新版本 → 卸载后目录与数据库记录删除、历史 `tool_calls` 保留；
+  2. 数据库角色策略动态授予 USER `policy:run` 后可调用；授权 SERVICE 后 MCP `skill_list` 动态出现该 Skill；
+  3. ZIP 路径穿越、非法后缀、非 ZIP 均拒绝；支持单一顶层目录；同版本重复上传 409；内置 `news_search` 禁止覆盖且磁盘不变；安装临时目录清理；
+  4. Agent `SKILL` 意图显式点名动态 Skill 时进入工具循环并调用真实适配器，Prompt 含新包 `SKILL.md` 内容；
+  5. 管理接口：普通用户安装 403、ADMIN 上传 201、包列表与停用列表、USER 权限灰度到授权后调用成功、权限接口 403 鉴权、内置 Skill 卸载 409、卸载后 404。
+- 后端全量：`pytest -q` → **`198 passed in 45.92s`**（原 193 + 新增 5）；`compileall -q app` 通过；前端 `npm run build` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复，`backend/app/skills/packages/` 未残留测试 Skill。
+- 未执行：真实浏览器上传 ZIP 点击复测；真实 Ollama 多步对话调用动态 Skill 复测；开发库 `data/agent.db` 首次启动建表验收（`skill_role_policies` 与既有 Token 三表均会在下次启动 `init_db()` 时自动创建）。
+
+### 28.4 已知边界与下一步
+
+- 动态 Skill 没有进程隔离/权限沙箱，安装即拥有后端进程权限；仅 ADMIN 可上传，必须只安装可信包。如要做不可信第三方 Skill，需另做子进程/容器隔离与资源配额。
+- 版本回滚（`activate`）仍只切换数据库当前版本 manifest；包目录中的适配器代码始终是最近一次上传的代码，未做“版本目录隔离”；回滚旧版本前应先上传对应版本/版本的适配器包。
+- 动态升级目前要求 `manifest.version` 大于或不同于已安装版本，未强制 SemVer 大小比较；卸载会删除包目录，不删除 `tool_calls` 审计。
+- Agent 仅对**明确点名**的动态 Skill 生效；如需“用户随便说一句就自动从所有 Skill 中选工具”，下一步应把意图路由改为通用 LLM 工具路由，并补完整评测集。
+- 建议下一步：① 重启后端，在浏览器 `/skills` 上传示例 ZIP 验证热加载、升级、卸载与角色权限，再用智能体模式说“用 XXX 技能处理……”做真实端到端验收；② 完成 API 级 42901 限流与 Redis Lua 预扣；③ 评测集与 Runner（P3）/MySQL 8 迁移/工作流管理页。
+
+## 29. 会话归档交互修复（2026-12-24）
+
+### 29.1 现象与定位
+
+- 用户反馈：连续归档多个会话后，后续点击归档偶发“没反应”，稍后重试又恢复正常。
+- 后端核查：`backend/app/api/sessions.py` 的 `DELETE /api/v1/sessions/{conversation_id}` 校验归属后把 `status` 置为 `ARCHIVED`，重复归档同一会话仍返回 200（幂等）；2026-12-24 核查开发库 `conversations` 共 33 条，其中 29 条 `ARCHIVED`、4 条 `ACTIVE`，归档记录状态正常，未发现后端丢请求或只更新部分记录。
+- 前端定位到三个风险点，均位于 `frontend/src/views/ChatView.vue`：
+  1. 归档确认使用原生 `window.confirm`。连续触发多个原生对话框时，浏览器会弹出“阻止此页面创建更多对话框”，勾选后 `window.confirm` 直接返回 `false`，点击归档就不会发请求，表现正是“没反应”；刷新/重新进入页面后恢复。
+  2. `archiveSession` 在本地过滤已归档会话，但发消息结束时触发的 `refreshSessionsSilently()` 等列表请求没有序号校验；如果旧列表响应晚于 `DELETE` 返回，会把刚归档的会话重新写回列表，看起来像归档未生效或状态回跳。
+  3. 归档按钮在请求期间没有禁用，也没有局部 loading，快速重复点击可发出重复 `DELETE`（后端幂等不破坏数据，但交互反馈不明确）。
+
+### 29.2 修复内容
+
+- 用聊天页内的“归档会话”确认弹窗替换 `window.confirm`：显示会话标题、取消/确定归档按钮；归档中确认按钮显示“归档中…”并禁用两个按钮，失败时关闭弹窗并在聊天页顶部显示后端 `message`。
+- 归档期间设置 `archivingSessionId`，所有归档按钮禁用，防止重复提交与连点切换。
+- 会话列表全部请求增加 `sessionsRequestSeq` 递增序号：`refreshSessionsSilently` 与 `loadSessions` 只应用最新一次请求的响应；归档成功后递增序号，使归档前发出的在途列表响应直接失效，并本地过滤被归档会话。
+- `Escape` 优先关闭归档弹窗（归档进行中不可关闭），否则再关闭移动端侧栏。
+
+### 29.3 验证与边界
+
+- 前端 `npm run build` 通过；后端未改动，沿用最近一次全量 `198 passed` 口径。
+- 未做真实浏览器连续归档多轮点击复测；需重启前端 dev server（或使用新构建）后验证：连续归档多个会话均弹出页内弹窗、每次点击有反馈、列表中被归档项不会回跳、归档当前会话后进入空白新会话。
+- 该修复只解决前端交互与刷新竞态；会话归档仍为软删除（`status=ARCHIVED`），暂无“查看已归档/恢复会话”前端入口。

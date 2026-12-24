@@ -77,3 +77,11 @@ class SkillManifest(BaseModel):
 
 class SkillInvokeRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
+
+
+class RolePermissionsUpdate(BaseModel):
+    """管理员覆盖某个角色（USER / SERVICE）的 Skill 权限集合。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    permissions: list[str] = Field(default_factory=list, max_length=64)

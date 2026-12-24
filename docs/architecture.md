@@ -1,7 +1,7 @@
 # 系统架构 v2
 
-> 版本：v2.11　日期：2026-12-20  
-> 当前调整：P2 Agent Runtime 实现（规则意图路由、最多 6 轮工具循环、写操作确认门、`agent_runs` 表、前端智能体模式）；Skill 包向主流 Agent Skills 规范靠拢（`packages/<skill_id>/SKILL.md + manifest.json`）；保留 P1 的 `subscription_manage`/`notification_push` 与 `cs_faq` 删除  
+> 版本：v2.12　日期：2026-12-23  
+> 当前调整：动态 Skill 接入（管理员 ZIP 上传校验/热安装/升级/卸载、`skill_role_policies` 动态角色权限、MCP/Agent 权限联动、`SKILL` 显式点名工具循环与前端 `/skills` 管理页）；保留 P2 Agent Runtime、Skill 包规范、P1 `subscription_manage`/`notification_push`、Token 账本与额度控制  
 > 业务口径：任务书中的“客户服务”按指导老师说明解释为商业信息、竞品/渠道分析与订阅推送，不是传统售后客服  
 > 对应范围：[scope.md](scope.md)  
 > 可视化版本：[architecture-v2.html](architecture-v2.html)  
@@ -586,4 +586,11 @@ start
 - 已验证：2026-12-20 从开发库移除 10 篇固定来源种子文档（47 个切片/向量）后为 35 篇文档 / 85 个切片，随后随真实对话检索与测试运行自然增长，当前校验为 49 篇 / 137 个切片（无种子来源，SQLite 与 Chroma 一致）；2026-12-21 修复智能体模式实测问题（可选参数 `null` 清理、写操作未成功时拦截 `final_answer` 假成功、SKILL.md 裸 action 示例按工具枚举反推、参数校验错误附带字段路径、Skill 包扫描跳过 `__pycache__`），2026-12-22 补齐 Token 账本与额度控制（SQLite 事务版预扣/结算/回滚、模拟充值、对账、`/account` 前端页、聊天/工作流/Agent 接入），新增 `test_token_ledger.py` 9 项，后端 **193 项测试通过**，`compileall` 与 `npm run build` 通过；真实 Ollama/浏览器端到端与 Redis/MySQL 压测尚未执行；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。12 项工作流专项与 17 项 Agent 专项均使用离线搜索/模型替身，覆盖相关追问、无关话题切换、6 条窗口、成功消息落库、路由、确认门、可选 `null` 参数清理、写失败防假成功、无工具调用禁称已创建、删除确认门与 SKILL.md 裸 action 示例兼容等；用户已于 2026-12-19 确认商业资讯真实百度/360 + 入库 + Ollama 在线端到端验收通过；该结论依据用户验收反馈，运行 run_id 与结果快照未归档。订阅用户已口头确认真实验收，脱敏 `SCHEDULED`/重启恢复证据仍待归档；真实 Ollama 智能体多步工具对话与浏览器端到端点击确认/取消尚未执行；
 - Chroma 索引：采集/入库 CLI 与后端 lifespan 退出时会调用 `close_chroma_client()`，避免 Windows 上进程异常结束导致 HNSW 索引不完整；Chroma 是 SQLite 中元数据和切片的可重建投影。
 
-下一步优先级：补齐 API 级 42901 限流与 Redis/MySQL 迁移验证 → 启动真实 Ollama 做智能体多步对话/浏览器 `/account` 充值扣费与订阅确认端到端冒烟 → 归档订阅真实飞书/`SCHEDULED` 调度/重启恢复脱敏证据 → P3 评测集 → 若指导老师重新要求，再启动竞品/渠道分析（当前仅保留设计）。Token 账本（SQLite 事务版）与 `/account` 前端页已实现（见 `docs/handoff.md` 第 27 节）；不得把 Redis/MySQL 或竞品/渠道设计写成已实现成果。
+下一步优先级：补齐 API 级 42901 限流与 Redis/MySQL 迁移验证 → 启动真实 Ollama 做智能体多步对话/浏览器 `/account` 充值扣费、`/skills` 上传安装与角色授权端到端冒烟 → 归档订阅真实飞书/`SCHEDULED` 调度/重启恢复脱敏证据 → P3 评测集 → 若指导老师重新要求，再启动竞品/渠道分析（当前仅保留设计）。Token 账本（SQLite 事务版）与 `/account` 前端页已实现（见 `docs/handoff.md` 第 27 节）；动态 Skill 接入与 `/skills` 管理页已实现（见 `docs/handoff.md` 第 28 节）；不得把 Redis/MySQL 或竞品/渠道设计写成已实现成果。
+
+## 10. 2026-12-23 动态 Skill 接入架构补充
+
+- 包生命周期：`skills/lifecycle.py` 处理 ZIP 校验、临时解压、`load_skill_package` 校验、目录备份/替换、失败回滚、源码级编译加载适配器（绕过旧 import/pyc 缓存）、注册与卸载；管理员接口在 `api/skills.py`，前端为 `/skills` 管理页。
+- 权限：`skill_role_policies` 表保存 USER / SERVICE 权限覆盖策略；`registry.get_role_permissions` 在 Skill 调用、MCP `skill_list` 与 Agent 工具清单三处统一读取，保存后立即生效；ADMIN 始终放行。
+- Agent 路由：在 NEWS / SUBSCRIPTION / UNSUPPORTED 之外新增 `SKILL` 显式点名意图；用户点名动态上传 Skill 的 `skill_id` 或名称时进入通用工具循环，只暴露被点名且有权限的工具；未点名时仍走 NEWS 工作流，尚未实现全量问题的通用 LLM 工具路由。
+- 安全边界：动态 Skill 适配器在 FastAPI 进程内以普通 Python 权限执行，不是沙箱；上传入口仅 ADMIN 可用，必须只安装可信包；版本回滚仍只切换 manifest 当前指针，不隔离历史适配器代码文件。

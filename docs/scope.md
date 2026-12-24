@@ -1,7 +1,7 @@
 # 范围声明（Scope Statement）
 
 > 项目：商业资讯与客户服务的 Agent 系统开发  
-> 版本：v1.18　日期：2026-12-21  
+> 版本：v1.19　日期：2026-12-23  
 > 技术路线：Python 单栈  
 > 目标硬件：RTX 4060 Laptop 8GB 显存 / 16GB 内存  
 > 默认决策：不接入真实支付；只保留 Token 账本与模拟充值  
@@ -278,3 +278,10 @@
 - 实现：新增 `token_accounts`、`token_ledger`、`token_holds` 表与 `services/token_ledger.py`，以数据库事务条件 `UPDATE` 原子预扣（SQLite/MySQL 可运行，不依赖 Redis），按实际 usage 多退少补结算，失败/取消整笔回滚，管理员模拟充值幂等，流水/余额/冻结/活动预扣对账。新用户注册赠送 `INITIAL_TOKEN_GRANT`（默认 100000），单次 LLM 调用按 `llm_num_ctx + llm_max_tokens` 保守预扣。聊天 SSE（创建消息前拦截，余额不足 429/42902 不落消息）、工作流 `llm` 节点、Agent 工具循环均已接入；新增 6 个账户/管理端接口，前端新增 `/account`“账户与额度”页（ADMIN 可充值、看流水、对账）。
 - 边界：Redis Lua 预扣与 API 级 42901 限流、MySQL 8 迁移与 50/100 并发压测仍未实现/验收；真实 Ollama 与浏览器端到端扣费/充值复测未执行。
 - 验证：新增 `test_token_ledger.py` 9 项（含 12 线程并发预扣仅 3 次成功），后端全量 `193 passed in 42.26s`，`compileall` 与 `npm run build` 通过。
+
+### 2026-12-23　动态 Skill 接入与角色权限动态化
+
+- 背景：新增 Skill 原本必须部署包目录并重启后端，`ROLE_PERMISSIONS` 硬编码，无法在线接入“其他类别 Skill”并授权。
+- 实现：`skills/lifecycle.py` 支持 ADMIN 上传 ZIP 在线校验（路径穿越/加密/类型/体积/数量）、安装/递增版本升级/卸载，源码级编译加载适配器并清理旧模块缓存，无需重启；内置包禁止覆盖与卸载，失败自动恢复原包。新增 `skill_role_policies` 表与 `/skills/permissions`、`/skills/roles/{role}/permissions`，USER/SERVICE 权限可动态配置并立即作用于 Skill 调用、MCP `skill_list` 与 Agent 工具清单。Agent 新增 `SKILL` 显式点名路由；前端新增 `/skills` 管理页。
+- 边界：动态 Skill 运行于 FastAPI 进程内，不是安全沙箱，仅安装可信包；版本回滚仍只切 manifest，不隔离历史适配器文件；Agent 仅支持点名触发，未实现任意问题的通用 LLM 工具路由。真实浏览器上传/真实 Ollama 多步对话未复测。
+- 验证：新增 `test_dynamic_skill.py` 5 项，后端全量 `198 passed in 45.92s`，`compileall` 与 `npm run build` 通过。
