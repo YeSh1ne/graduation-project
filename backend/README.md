@@ -109,7 +109,7 @@ curl.exe -N -X POST "http://127.0.0.1:8000/api/v1/chat/stream" `
 
 浏览器端打开 `http://127.0.0.1:8000/docs` 也可以调用 `/api/v1/chat/stream`，但需要先登录并点击 **Authorize** 填入 Bearer Token；Swagger 的流式页面不一定适合观察逐事件输出，调试时优先使用上面的脚本。
 
-当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，当前内置 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0`（历史 `cs_faq` 已删除）；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录；`/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；P2 智能体多步工具循环已实现（`/api/v1/agent/run`、`agent_runs`、写操作确认门与前端“智能体模式”）；Token 账本、模型差异化计价与 API 级限流已实现（SQLite 事务版预扣/结算/回滚、管理员模拟充值、对账、`model_configs` 按 `provider+model_name` 配置输入/输出倍率、`/api/v1/account/*`、`/api/v1/admin/models`、前端 `/account` 页模型计费配置面板，聊天 SSE/工作流 LLM 节点/Agent 工具循环已按当前模型倍率接入，余额不足 429/42902，进程内 42901 限流）；Redis Lua 预扣与多实例共享限流尚未实现。当前知识库只由搜索入库资料构成（2026-12-20 清理种子后为 35 篇 / 85 个切片，随后因真实对话与测试运行自然增长，当前校验为 49 篇 / 137 切片，以实际查询为准）；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
+当前已接入 JWT、会话与消息接口，密码使用 bcrypt 哈希；检索/搜索/MCP 工具链路已启用并把工具调用摘要保存在消息 `tool_calls` 字段。Skill Registry 第一版已完成，当前内置 `news_search 1.1.0`、`subscription_search 1.2.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0`（历史 `cs_faq` 已删除）；`subscription_search 1.2.0` 与 `subscription_digest 1.2.0` 已加入订阅检索与摘要质量优化（聚焦子查询、搜索结果质量排序、本轮全部入库文档全切片筛选、主体相关性与时效门槛、URL 日期兜底、无新鲜相关候选时固定站点兜底、诊断计数与空摘要拦截）；商业资讯 `business_news` 工作流已实现独立的非流式运行接口和持久化运行记录；`/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；P2 智能体多步工具循环已实现（`/api/v1/agent/run`、`agent_runs`、写操作确认门与前端“智能体模式”）；Token 账本、模型差异化计价与 API 级限流已实现（SQLite 事务版预扣/结算/回滚、管理员模拟充值、对账、`model_configs` 按 `provider+model_name` 配置输入/输出倍率、`/api/v1/account/*`、`/api/v1/admin/models`、前端 `/account` 页模型计费配置面板，聊天 SSE/工作流 LLM 节点/Agent 工具循环已按当前模型倍率接入，余额不足 429/42902，进程内 42901 限流）；Redis Lua 预扣与多实例共享限流尚未实现。当前知识库只由搜索入库资料构成（2026-12-20 清理种子后为 35 篇 / 85 个切片，随后因真实对话与测试运行自然增长，当前校验为 49 篇 / 137 切片，以实际查询为准）；示例集仅保留作离线测试 fixture，不代表当前知识库内容。`JWT_SECRET` 和 `MCP_API_KEY` 目前是开发占位值，部署前必须改成随机长密钥。
 
 ## 历史种子采集器（已不再作为知识库来源）
 
@@ -212,7 +212,7 @@ MCP 服务随后端生命周期启动，同进程挂载在 `http://127.0.0.1:800
 启动时自动加载 `app/skills/packages/*/{SKILL.md,manifest.json}`，并检查 `app.skills.<module>:<function>` 适配器是否可调用；每个包目录为 `SKILL.md`（YAML frontmatter 含 `name`/`description`，正文为使用说明）、`manifest.json`（执行契约）与 `scripts/adapter.py`（该 Skill 专属 Python 适配器），启动时校验目录名、frontmatter 与 manifest 一致且 `entry` 指向本包 `scripts/`，正文作为 `instructions` 注入智能体 Prompt。当前内置：
 
 - `news_search`：复用百度/360 爬虫，默认只返回搜索结果，`ingest=true` 时执行搜索、抓取、入库与回查；
-- `subscription_search`：订阅增量“证据采集器”；复用 `search_and_ingest` 执行检索/抓取入库/回查，按 `exclude_document_ids` 排除已成功推送文档，按 `lookback_days`（默认 7 天）过滤可确认发布时间且未过期的资料，单次最多返回 3 条增量结果；它不负责调度、摘要生成或发送，不降级到本地旧知识库或固定站点；返回 `count=0` 时订阅工作流以 `NO_CHANGE` 结束；
+- `subscription_search 1.2.0`：订阅增量“证据采集器”；围绕订阅主题拆分核心主体与 1 个聚焦子查询（多个焦点合并），通用搜索（百度/360）结果合并去重后按文章形态/站点质量/关键词/日期线索排序再抓取（订阅场景不启用浏览器渲染回退，抓取失败使用摘要兜底）；收集本轮 `web_fetch`/`kb_refresh` 的全部文档 ID，从数据库读取全部切片，按 `exclude_document_ids` 排除已推送文档，按 `lookback_days`（默认 7 天）过滤；无发布时间但本轮新入库且命中主体词的文档以“首次发现”身份纳入，结果 `publish_time=null`；要求命中核心关键词（多段主题还要求命中主体关键词）；通用搜索没有新鲜且相关候选时再尝试中国新闻网/钛媒体固定站点兜底。输出 `diagnostics`（候选/超时效/时间未知/不相关/入选/是否固定站点兜底）；`count=0` 时订阅工作流以 `NO_CHANGE` 结束，不调用模型；
 - `subscription_manage 1.3.0`：`data_scope=self`、权限 `subscription:manage`，支持 `list/get/create/update/set_enabled/disable/delete`；入参不接收 Webhook/密钥，`create` 只能复制当前用户既有订阅的加密投递配置（无可用目标返回 `NEED_DELIVERY_TARGET`），`request_key` 幂等，写动作默认 `confirm=false` 只返回预览，`confirm=true` 才落库；`delete` 在确认后彻底删除订阅及其运行/投递记录，执行或投递中拒绝删除；不允许修改投递目标；固定时刻必须用 Cron（如每天早上 9 点=`0 9 * * *`），预览与结果返回中文 `schedule_label`；
 - `notification_push 1.1.0`：`data_scope=self`、权限 `notification:push`，支持 `send_test/retry_delivery/get_delivery`；`send_test` 只发固定模板并带 60 秒冷却与 `request_key` 幂等，`retry_delivery` 仅对 `FAILED` 且所属运行 `DELIVERY_FAILED` 的投递生效，复用 `claim_delivery` CAS 防止并发重复发送；入参不接收 Webhook/文本/接收人。
 
@@ -257,6 +257,15 @@ Content-Type: application/json
 
 该接口是**独立非流式**工作流入口，不改动原 `/chat/stream`。传入本人 ACTIVE 会话时，成功运行（包括无证据固定回答）会把本轮 user/assistant 消息写入既有会话，并在 `state.conversation_messages` 返回消息 ID；不传 `conversation_id` 时保持无状态，不自动创建会话。失败或等待人工不写半截问答；归档会话返回 409，他人会话返回 404。用户已于 2026-12-19 确认真实百度/360 + Ollama 在线端到端验收通过。P2 Agent 多步工具循环已实现（见下一节）；订阅摘要推送后端 MVP 已完成；竞品/渠道分析当前仅保留设计，不再列为当前必要交付。
 
+### 管理员工作流管理（2026-12-25）
+
+- 管理接口（均要求 ADMIN，普通用户 `403 / 40301`）：`GET /api/v1/admin/workflows`（全部含停用，汇总当前版本/节点数/版本数/累计执行/最近执行摘要）、`GET /api/v1/admin/workflows/{workflow_id}`（当前定义、扁平节点、全部版本历史）、`POST /api/v1/admin/workflows/{workflow_id}/enable|disable`、`POST /api/v1/admin/workflows/{workflow_id}/versions/{version}/activate`、`GET /api/v1/admin/workflows/{workflow_id}/runs?status=&limit=&offset=`（全局执行记录、状态过滤与分页）。
+- `app/workflows/registry.py` 新增 `list_admin_workflows`、`get_admin_workflow`、`set_workflow_enabled`、`activate_workflow_version`、`list_admin_workflow_runs`；停用只改 `enabled` 与当前版本状态 `DISABLED`，不删除历史运行；版本切换用于回滚，历史 `workflow_versions` 定义不可变。
+- 启动同步 `register_definition(..., preserve_state=True)` 在磁盘版本已登记过且管理员已切换当前版本时保留管理员选择；仅新发现版本自动成为当前版本，避免重启覆盖回滚。不存在的工作流或版本返回 `404 / 40406`，同版本内容冲突仍为 `409 / 40906`。
+- 管理员查看任意用户运行详情复用 `GET /api/v1/workflow-runs/{run_id}`；前端页面与路由见 `frontend/src/views/WorkflowsView.vue`（`/workflows`）。
+
+### Agent 智能体模式（P2，2026-12-20）
+
 ### Agent 智能体模式（P2，2026-12-20）
 
 - 接口：`POST /api/v1/agent/run`（同步返回完整运行记录）、`GET /api/v1/agent-runs/{run_id}`、`GET /api/v1/agent-runs?conversation_id=&limit=`；新增 `agent_runs` 表持久化 `status/intent/state/trace_id`。
@@ -295,7 +304,7 @@ DELIVERY_TIMEOUT_SECONDS=20
 pytest -q
 ```
 
-当前后端 214 项测试通过（2026-12-25），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、Skill 包 `SKILL.md` 布局与 frontmatter/manifest 一致性校验、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递、并发手动执行/并发投递重试/`claim_delivery` 语义、`active_key` 唯一约束与中断恢复；P1 专项 13 项覆盖订阅/推送 Skill 的本人隔离、掩码、`NEED_DELIVERY_TARGET`、`request_key` 幂等、`confirm` 门、删除确认与级联清理、60 秒冷却、失败重试与并发只发一次、MCP 过滤与 REST 调用；P2 专项 19 项覆盖规则路由、NEWS 委托不重复落库、多步预览/确认/取消、可选参数 `null` 清理、模型自填 confirm 被改写、重复调用去重、坏 JSON 重试与降级、6 轮上限、工具超时反馈、写操作失败禁止声称成功、无工具调用时禁止直接声称已创建、SKILL.md 裸 `action` 示例反推工具、删除动作确认门、中文固定时刻纠偏为 Cron、运行记录用户隔离、越权/归档会话拒绝与 ADMIN 读取；调度解析专项 16 项覆盖每天/每周/每月时刻、中文数字、无明确时刻/多时刻不猜测与星期语义；Token 账本专项 9 项覆盖注册赠送与流水/余额接口、预扣/结算/回滚/幂等/超预扣补扣、余额不足 429/42902 不落消息、12 线程并发预扣不透支、ADMIN 模拟充值权限/幂等/冲突/对账、聊天流式扣费与失败回滚、工作流 LLM 节点与 Agent `_call_llm_json` 扣费以及用户账本隔离；模型计价专项 4 项覆盖 ADMIN 配置接口与当前生效模型解析、倍率预扣/成本计算、聊天 SSE 按倍率结算与流水计价明细、工作流 LLM 节点与 Agent 按倍率扣费（并验证未配置模型回退 1:1）。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 12 项、P1 与 P2 专项均使用离线搜索/模型/通知替身，不代表真实飞书、调度、外部模型计费或 Ollama 智能体在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
+当前后端 225 项测试通过（2026-12-25），覆盖认证/会话、RAG 检索阈值与去重、真实引用过滤、采集器与种子文档清理、固定来源站点（中国新闻网/钛媒体）站内检索与降级、百度/360 爬虫与搜索服务、查询分类、网页抽取（含 URL 日期兜底）、平台适配、浏览器渲染回退、摘要兜底、编排回退、检索决策、搜索失败可见性、MCP 鉴权/限流、Skill 注册/版本/权限/Schema/超时/审计、Skill 包 `SKILL.md` 布局与 frontmatter/manifest 一致性校验、商业资讯工作流定义校验/证据分支/引用回答/失败持久化/配置重试/运行记录隔离/REST 接口，以及订阅创建、调度计算、权限隔离、游标、投递、并发手动执行/并发投递重试/`claim_delivery` 语义、`active_key` 唯一约束与中断恢复；**管理员工作流专项 4 项**覆盖 ADMIN 权限拒绝、全部工作流与版本详情、启停与版本回滚重启持久化、全局执行记录过滤/分页/详情与最近运行摘要；**订阅检索质量专项 6 项**覆盖聚焦查询/主体词提取、搜索结果质量排序、本轮全部入库文档全切片候选（非语义 Top-K）、主体相关性过滤、无新鲜相关候选时固定站点兜底与编排层额外子查询合并；**订阅专项 13 项**新增非实质摘要（拒答/无引用）不生成飞书投递与诊断字段断言；P1 专项 13 项覆盖订阅/推送 Skill 的本人隔离、掩码、`NEED_DELIVERY_TARGET`、`request_key` 幂等、`confirm` 门、删除确认与级联清理、60 秒冷却、失败重试与并发只发一次、MCP 过滤与 REST 调用；P2 专项 19 项覆盖规则路由、NEWS 委托不重复落库、多步预览/确认/取消、可选参数 `null` 清理、模型自填 confirm 被改写、重复调用去重、坏 JSON 重试与降级、6 轮上限、工具超时反馈、写操作失败禁止声称成功、无工具调用时禁止直接声称已创建、SKILL.md 裸 `action` 示例反推工具、删除动作确认门、中文固定时刻纠偏为 Cron、运行记录用户隔离、越权/归档会话拒绝与 ADMIN 读取；调度解析专项 16 项覆盖每天/每周/每月时刻、中文数字、无明确时刻/多时刻不猜测与星期语义；Token 账本专项 9 项覆盖注册赠送与流水/余额接口、预扣/结算/回滚/幂等/超预扣补扣、余额不足 429/42902 不落消息、12 线程并发预扣不透支、ADMIN 模拟充值权限/幂等/冲突/对账、聊天流式扣费与失败回滚、工作流 LLM 节点与 Agent `_call_llm_json` 扣费以及用户账本隔离；模型计价专项 4 项覆盖 ADMIN 配置接口与当前生效模型解析、倍率预扣/成本计算、聊天 SSE 按倍率结算与流水计价明细、工作流 LLM 节点与 Agent 按倍率扣费（并验证未配置模型回退 1:1）。其中工作流专项 12 项覆盖明确指代追问、词面相关追问、无关话题切换、通用句式下的新实体、6 条历史窗口、成功消息持久化、归档与越权会话；订阅专项 13 项、订阅检索质量专项 6 项、P1 与 P2 专项均使用离线搜索/模型/通知替身，不代表真实飞书、调度、外部模型计费或 Ollama 智能体在线验收已通过。真实百度搜索曾返回 3 条结果；百度失败回退 360 已有离线测试；固定站点检索已对钛媒体 RSS 做在线冒烟（查询“人工智能 融资 最新消息”命中 1 篇入库候选，中国新闻网列表可访问但该查询前两页无匹配）。
 
 ## 外部服务（计划配置）
 

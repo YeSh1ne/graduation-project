@@ -30,6 +30,26 @@ _INTERVAL_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 TEST_TRIGGER = "TEST"
 MAX_DELIVERY_ATTEMPTS = 10
 _TEST_RATE_WINDOW_SECONDS = 60
+_CITATION_MARK_RE = re.compile(r"\[(\d+)\]")
+_EMPTY_DIGEST_MARKERS = (
+    "无法提取",
+    "无法概括",
+    "无法总结",
+    "无法生成",
+    "无法形成",
+    "无法提供",
+    "没有发现",
+    "未发现",
+    "没有新增",
+    "无新增",
+    "无实质",
+    "没有实质",
+    "证据不足",
+    "不足以",
+    "无法确认",
+    "没有可提取",
+    "不包含实质",
+)
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -273,6 +293,7 @@ def run_dict(db: Session, row: SubscriptionRun) -> dict[str, Any]:
         "trigger_type": row.trigger_type,
         "status": row.status,
         "document_ids": row.cursor_json.get("document_ids", []),
+        "diagnostics": row.cursor_json.get("diagnostics") or {},
         "error": row.error,
         "started_at": _iso(row.started_at),
         "finished_at": _iso(row.finished_at),
@@ -316,9 +337,41 @@ def _report_text(subscription: Subscription, run_id: int, result: dict[str, Any]
             title = citation.get("title") or "未命名资料"
             url = citation.get("source_url") or "无公开链接"
             published = citation.get("publish_time")
-            date_line = f"发布时间：{_date_label(published)}"
+            date_line = (
+                f"发布时间：{_date_label(published)}"
+                if published
+                else "发布时间：未知（首次发现）"
+            )
             lines.append(f"[{citation.get('index')}] {title}\n{date_line}\n{url}")
     return "\n".join(lines)[:15000]
+
+
+def _is_substantive_digest(answer: Any, citations: Any) -> bool:
+    """摘要是否包含至少一条可引用的具体事实；空话/拒答/无引用不推送。"""
+    text = str(answer or "").strip()
+    if len(text) < 12 or not isinstance(citations, list) or not citations:
+        return False
+    valid_indices: set[int] = set()
+    for citation in citations:
+        if not isinstance(citation, dict):
+            continue
+        raw = citation.get("index")
+        try:
+            valid_indices.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+    cited_indices = {int(item) for item in _CITATION_MARK_RE.findall(text)}
+    if not cited_indices or not (cited_indices & valid_indices):
+        return False
+    lead = text[:160]
+    for marker in _EMPTY_DIGEST_MARKERS:
+        position = lead.find(marker)
+        if position < 0:
+            continue
+        tail = lead[position:]
+        if not any(word in tail for word in ("但", "不过", "然而", "同时", "另有")):
+            return False
+    return True
 
 
 def execute_subscription(
@@ -413,14 +466,46 @@ def execute_subscription(
         retrieve = result["state"].get("nodes", {}).get("retrieve", {})
         skill_result = retrieve.get("result", {})
         candidate_ids = [int(item) for item in skill_result.get("document_ids", [])]
+        diagnostics = (
+            dict(skill_result.get("diagnostics"))
+            if isinstance(skill_result.get("diagnostics"), dict)
+            else {}
+        )
         run.cursor_json = {
             "seen_document_ids": seen_ids,
             "document_ids": candidate_ids,
+            "diagnostics": diagnostics,
         }
         if not skill_result.get("count"):
             run.status = "NO_CHANGE"
             run.active_key = None
             run.finished_at = utcnow()
+            run.cursor_json = {
+                "seen_document_ids": seen_ids,
+                "document_ids": [],
+                "diagnostics": {
+                    **diagnostics,
+                    "reason": "NO_FRESH_RELEVANT_DOCUMENTS",
+                },
+            }
+            db.commit()
+            return run_dict(db, run)
+
+        citations = result["state"].get("citations", [])
+        answer = result["state"].get("answer", "")
+        if not _is_substantive_digest(answer, citations):
+            # 候选资料检索成功，但模型没有给出可引用的实质新增：不生成飞书投递。
+            run.status = "NO_CHANGE"
+            run.active_key = None
+            run.finished_at = utcnow()
+            run.cursor_json = {
+                "seen_document_ids": seen_ids,
+                "document_ids": [],
+                "diagnostics": {
+                    **diagnostics,
+                    "reason": "NO_SUBSTANTIVE_DIGEST",
+                },
+            }
             db.commit()
             return run_dict(db, run)
 
@@ -555,10 +640,13 @@ def deliver_delivery(delivery_id: int, *, user_id: int | None = None) -> dict[st
         run.active_key = None
         run.error = None
         run.finished_at = utcnow()
-        run.cursor_json = {
+        next_cursor = {
             "seen_document_ids": merged,
             "document_ids": candidates,
         }
+        if run.cursor_json.get("diagnostics"):
+            next_cursor["diagnostics"] = run.cursor_json["diagnostics"]
+        run.cursor_json = next_cursor
         subscription.last_success_at = utcnow()
         db.commit()
         return run_dict(db, run)

@@ -2,7 +2,7 @@
 
 > 项目：商业资讯与客户服务的 Agent 系统  
 > 更新日期：2026-12-25  
-> 本次主题：**模型差异化计价与模型配置管理（`model_configs` 表、`/api/v1/admin/models` CRUD、输入/输出 Token 倍率、聊天/工作流/Agent 统一按模型计费，账户页新增管理员“模型计费配置”面板，第 33 节）**；保留 2026-12-24 的归档会话查看/恢复（第 32 节）、外部 OpenAI 兼容 LLM 网关与 API 级限流（第 31 节）、Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
+> 本次主题：**管理员工作流管理页（ADMIN `/api/v1/admin/workflows*` 接口、`/workflows` 前端页、启停与版本回滚、全局执行记录筛选分页，第 35 节）**；保留 2026-12-25 的订阅检索与飞书摘要质量优化（第 34 节）、模型差异化计价与模型配置管理（第 33 节）、2026-12-24 的归档会话查看/恢复（第 32 节）、外部 OpenAI 兼容 LLM 网关与 API 级限流（第 31 节）、Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
@@ -45,8 +45,10 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-25 模型差异化计价与模型配置管理（第 33 节）：新增 `model_configs` 表与 `backend/app/services/model_configs.py`，按 `(provider, model_name)` 配置输入/输出 Token 倍率（Decimal 4 位小数，0～1000），支持启用/停用与增删改查；未配置、已停用或旧库查表失败时回退默认 1:1，保持历史账本口径不变。预扣改为按 `llm_num_ctx × 输入倍率 + llm_max_tokens × 输出倍率` 向上取整；聊天 SSE、工作流 LLM 节点、Agent 工具循环及自动路由统一按 `prompt_tokens × 输入倍率 + completion_tokens × 输出倍率` 向上取整结算，并把模型名与计价公式写入 SETTLE 流水备注；`TokenHold.actual_tokens` 记录折算后的实际额度消耗。新增管理员接口 `GET/POST /api/v1/admin/models`、`PUT/DELETE /api/v1/admin/models/{model_id}` 与账户页“模型计费配置”面板（展示当前生效模型、增删改倍率/启用状态，API Key 仍只放 `.env`）；新增 `tests/test_model_pricing.py` 4 项，后端全量 **`214 passed in 52.53s`**，`compileall` 与前端 `npm run build` 通过；开发库已创建 `model_configs` 表。未用真实外部 API Key 联调。
 
+2026-12-25 管理员工作流管理页（第 35 节）：新增 `backend/app/workflows/registry.py` 管理员查询与运维函数（全部工作流汇总、定义与版本详情、启停、版本切换、全局执行记录过滤分页与运行摘要），以及 `api/workflows.py` 六个 ADMIN 接口 `/api/v1/admin/workflows*`；普通用户访问返回 `403/40301`，不存在的工作流/版本返回 `404/40406`。`register_definition(..., preserve_state=True)` 调整为：磁盘版本已登记过且管理员已回滚到其他版本时，启动同步保留管理员的 `current_version`；仅首次发现的新版本自动成为当前版本。前端新增 `frontend/src/api/workflows.js`、`frontend/src/views/WorkflowsView.vue` 与 `/workflows` 路由，管理员侧栏入口同步到聊天、订阅、账户、Skill 管理页；页面支持工作流总览、全部工作流（含停用）、节点编排、版本历史与回滚、全局执行记录状态过滤/分页及完整运行状态弹窗。新增 `tests/test_admin_workflows.py` 4 项，后端全量 **`225 passed in 54.41s`**，`compileall -q app` 与前端 `npm run build` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已恢复；未做真实浏览器点击复测。
+
 最近实际验证结果（按时间顺序）：
-- 2026-12-25 模型差异化计价与模型配置管理后复测：后端全量 `pytest -q` 为 **`214 passed in 52.53s`**（新增 `test_model_pricing.py` 4 项：管理员配置接口与当前模型解析、预扣与倍率计算、聊天 SSE 按倍率预扣/结算、工作流 LLM 节点与 Agent 工具循环按倍率扣费）；`compileall -q app` 通过；前端 `npm run build` 通过（`AccountView` 新增模型计费配置面板）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复；开发库已初始化 `model_configs` 表。未做真实外部模型在线计费联调与浏览器点击复测。
+- 2026-12-25 管理员工作流管理页后复测：后端全量 `pytest -q` 为 **`225 passed in 54.41s`**（新增 `test_admin_workflows.py` 4 项：权限拒绝、全部工作流与版本详情、启停与版本回滚重启持久化、全局执行记录过滤/分页/详情/最近运行摘要）；`python -m compileall -q app` 通过；前端 `npm run build` 通过（新增 `WorkflowsView` 与 `api/workflows.js`）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器点击复测与重启后的在线工作流运行验证。
 - 2026-12-24 归档会话查看/恢复后复测：后端全量 `pytest -q` 为 **`210 passed in 47.54s`**（扩展 `test_auth_sessions.py` 会话流用例，未新增用例数）；`compileall -q app` 通过；前端 `npm run build` 通过（`ChatView` 重新构建）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器点击复测。
 - 2026-12-24 外部 LLM 网关与 API 限流后复测：`pytest -q` 为 **`210 passed in 48.21s`**（新增 `test_llm_gateway.py` 7 项、`test_rate_limit.py` 3 项）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未使用真实外部模型 API Key 做在线联调。
 - 2026-12-24 Agent 动态 Skill 自动路由后复测：`pytest -q` 为 **`200 passed in 49.75s`**（`test_dynamic_skill.py` 由 5 项增至 7 项，新增未点名自动路由与非法选择回退 NEWS 用例）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实 Ollama 路由与浏览器复测。
@@ -89,12 +91,12 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 认证与会话 | 已完成第一版并支持归档查看/恢复（2026-12-24） | JWT 注册、登录、me；会话列表（默认 `ACTIVE`，支持 `include_archived=true` 与 `status=ACTIVE|ARCHIVED` 筛选）、新建、详情、重命名、归档、恢复（`POST /sessions/{id}/restore`，幂等、`updated_at` 不变）、消息分页；按用户隔离；归档会话可只读查看但不能继续对话；注册时同事务创建 Token 账户并发放初始额度（`INITIAL_TOKEN_GRANT` 默认 100000）；前端聊天页侧栏提供“最近会话/已归档”Tab、归档只读提示与恢复按钮 |
 | 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，最近 6 条基础历史进入模型，检索与工具摘要写入消息 `tool_calls`；进入检索/创建消息前按当前模型倍率预扣 Token，余额不足返回 429/42902 且不落消息；正常结束按实际 prompt/completion usage 与模型倍率结算，失败/取消无 usage 时回滚预扣（第 27、33 节） |
 | MCP | 最小版本已完成 | 同进程 `/mcp`；API Key、限流、审计；`skill_list`、`skill_invoke` 动态 Skill 入口；`skill_list` 只返回 `data_scope != "self"` 且 `SERVICE` 有权限的 Skill（当前 `news_search`、`subscription_search`），不暴露订阅管理与消息推送 |
-| 前端 | 登录、聊天、订阅、账户与 Skill 管理页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；`/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水、对账与“模型计费配置”面板（当前生效模型、增删改输入/输出倍率与启停）；`/skills`“Skill 管理”页仅 ADMIN 可见；生产构建通过 |
+| 前端 | 登录、聊天、订阅、账户、Skill 与工作流管理页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；`/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水、对账与“模型计费配置”面板（当前生效模型、增删改输入/输出倍率与启停）；`/skills`“Skill 管理”页仅 ADMIN 可见；`/workflows`“工作流管理”页仅 ADMIN 可见（总览、全部工作流含停用、节点编排、版本历史回滚、全局执行记录过滤分页与运行状态弹窗）；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成（2026-12-23 动态接入与数据库化角色权限） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；**动态接入**：ADMIN 可上传 ZIP 在线安装/升级/卸载，源码级热加载适配器即时生效，ZIP 校验路径穿越/加密/类型/体积/数量；`skill_role_policies` 支持动态覆盖 USER/SERVICE 权限并立即驱动调用、Agent 与 MCP。详见第 21、22、28 节 |
 | 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
 | Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，2026-12-23 增加动态 Skill 点名路由，2026-12-24 增加动态 Skill 自动路由，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / SKILL / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；用户明确点名动态安装 Skill 的 `skill_id` 或名称时进入通用工具循环（`SKILL` 意图，工具清单按授权动态加载）；**2026-12-24 起未点名且存在已授权动态 Skill 时，先由轻量 LLM 路由从候选中自动选择 0～3 个 Skill，命中进入 `SKILL` 循环、未命中/非法/失败回退 `business_news`，路由调用计入 Token 用量，结果写入 `state.route`**；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26、28、30 节 |
-| 工作流引擎 | 第一版已完成并增加记忆节点 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；人工恢复和取消接口待做 |
+| 工作流引擎 | 第一版已完成并增加记忆节点与管理员管理接口 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；2026-12-25 新增 ADMIN 工作流列表/详情/启停/版本回滚/全局运行记录接口与 `/workflows` 页面，版本回滚重启同步保留；人工恢复和取消接口待做 |
 | 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
 | 竞品工作流 | MVP 实施设计已细化，代码未实现 | 下一条为 `competitor_analysis`；2～4 实体、默认 3 维度、最多 12 次搜索、证据矩阵和专用 Prompt；当前工作流总数已达到 2 条（`business_news` + `subscription_digest`），但竞品分析本身仍未实现 |
 | 渠道工作流 | 初步设计，代码未实现 | 竞品完成后扩展 `channel_analysis` |
@@ -105,7 +107,7 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
 | 额度与 Redis | Token 账本、模型差异化计价与 API 级内存限流已实现；Redis 预扣/多实例限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds`、`model_configs` 四张表与 `services/token_ledger.py`、`services/model_configs.py`：条件 UPDATE 原子预扣、按实际 usage 与模型倍率结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣按当前模型倍率加权 `llm_num_ctx + llm_max_tokens` 向上取整，未配置模型回退 1:1；已接入聊天 SSE、工作流 LLM 节点、Agent 工具循环与自动路由；新增 `/account/balance` 等 6 个接口、ADMIN `/admin/models` 4 个配置接口与前端账户页。2026-12-24 新增 `app/core/rate_limit.py` 进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`（第 31 节）。Redis Lua 预扣、多实例共享限流与 MySQL 迁移压测仍待做 |
 | 模型网关 | 已支持本地 Ollama 与外部 OpenAI 兼容模型切换及模型差异化计价（2026-12-24/25，离线验证） | `LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，`auto` 仅在配置 `EXTERNAL_LLM_BASE_URL` 与 `EXTERNAL_LLM_MODEL` 时启用外部模型；外部 `/chat/completions` 支持非流式与 SSE 流式、Bearer API Key、`stream_options.include_usage`、超时与错误映射，usage 缺失时按字符估算；流式/非流式 usage 走 Token 账本并按当前模型输入/输出倍率结算。`model_configs` 可按 `(provider, model_name)` 配置输入/输出倍率并启停；未配置/停用回退 1:1。当前模型提供方与模型名仍由 `LLM_PROVIDER`/外部配置/`OLLAMA_MODEL` 决定，配置表只控制计价与启停，不保存 API Key，也不自动切换运行时默认模型。未做真实外部 API 联调 |
-| 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账、模型计费配置（当前生效模型提示、配置列表、新增/编辑/删除、启用状态）；`/skills`“Skill 管理”页（仅 ADMIN 可见入口）：上传 ZIP 安装/升级、包列表、启停、卸载、USER/SERVICE 权限勾选保存；工作流管理与评测管理页尚未实现 |
+| 管理后台 | 管理后台最小功能已实现（2026-12-25 补齐工作流管理页） | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账、模型计费配置（当前生效模型提示、配置列表、新增/编辑/删除、启用状态）；`/skills`“Skill 管理”页（仅 ADMIN 可见入口）：上传 ZIP 安装/升级、包列表、启停、卸载、USER/SERVICE 权限勾选保存；`/workflows`“工作流管理”页（仅 ADMIN 可见入口）：全部工作流（含停用）、当前定义与节点编排、版本历史回滚、启停、全局执行记录状态过滤/分页与完整运行状态弹窗；评测管理页尚未实现 |
 | 正式评测 | 尚未开始建集 | 需要 150～200 题及 E1～E6 实验记录；当前示例数据只是离线 fixture |
 | 最终部署 | 未完成新机器验收 | 当前开发环境不依赖 MySQL/Redis/Docker；最终仍需按范围文档验证 |
 
@@ -1814,3 +1816,115 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 前端：`npm run build` 通过（`AccountView` 重新构建）。
 - 未执行：真实外部模型 API Key 联调与真实计费验收、真实浏览器点击模型配置面板；未做 MySQL 下 Decimal/唯一约束迁移压测。
 - 下一步功能队列：归档列表分页“加载更多”与关键词搜索 → 管理员工作流管理页 → Redis Lua 预扣/多实例共享限流与 MySQL 迁移验证（部署加固）→ 功能收尾后 P3 评测集；MCP 仍按用户要求后置。
+
+## 34. 订阅检索与飞书摘要质量优化（2026-12-25）
+
+### 34.1 背景与真实问题定位
+
+- 用户反馈：飞书订阅推送经常出现“无新内容推送”或摘要没有实质内容。只读核查开发库 `data/agent.db` 发现：
+  1. `subscription_search 1.1.0` 只遍历 `search_and_ingest()` 返回的 `outcome.chunks`（语义 Top-5 切片），不是本轮全部入库文档。12-24 “新能源汽车行业最新动态”运行中搜索返回 10 条、入库 3 篇（doc88/89/90），最终 `count=0` 记为 `NO_CHANGE`；其中 doc88 发布于 2026-12-23 且内容相关，但切片未进入 Top-5 被丢掉。
+  2. 日期过滤过严：`publish_time is None` 直接丢弃（doc89 无发布时间）；超窗直接丢弃（doc90 发布 12-10，超出 7 天窗口）；两者反而占优语义 Top-5。
+  3. 12-23 “小米公司动态追踪”订阅查询词是整串“小米公司 最新新闻 动态 财报 产品发布”、`lookback_days=30`，召回“小米台灣官網”、2025 年旧闻、TechWeb 首页等低质页面，`retrieve` 节点曾 120 秒超时。
+  4. 工作流只看 `count > 0` 就生成并投递；历史 run id=1 虽然 `count=1`，LLM 摘要却以“根据当前提供的检索资料，无法提取出关于‘新能源汽车行业’的具体新增规则、政策、产品发布或融资渠道动态……”开头，仍生成了飞书投递。
+  5. 固定站点降级只在 `search_and_ingest` 完全无 `chunks` 时触发；搜索返回了旧闻/无日期页面时不会补充新鲜候选。原 `subscription_search/SKILL.md` 写“不降级固定站点”与实际 `search_and_ingest` 行为、用户口径不一致。
+
+### 34.2 实现内容
+
+- **查询聚焦与搜索结果质量排序** `backend/app/search/quality.py`（新增）：
+  - `focused_queries(query)`：去掉“最新新闻/动态/消息/资讯/热点/变化…”等泛词与“最近/近期”前缀，拆出核心主体；多个焦点合并为 1 个聚焦子查询（如“小米公司 最新新闻 动态 财报 产品发布”→主查询“小米公司”、子查询“小米公司 财报 产品发布”），避免多次搜索放大耗时导致 120 秒超时。
+  - `query_terms(query)`：用 `jieba` 提取关键词；多段式主题额外给出主体必含词（如“小米”），供候选相关性筛选。
+  - `rank_search_results()`：抓取前按文章形态（文章详情页/日期 URL 加分）、低质站点（文库/贴吧/知道/百科降权）、首页/栏目/列表/标签页（降权，结果充足时过滤明显非文章页）、新闻财经域名加分、关键词标题/正文命中、原引擎名次排序。
+- **检索编排扩展** `backend/app/rag/orchestrator.py`：
+  - `search_and_ingest()` 新增 `extra_queries=None`（合并去重额外搜索召回，不增加抓取名额，工具调用记录 `extra_query=True`）、`quality_rank=False`（默认保持原顺序，不影响聊天/工作流既有行为）、`use_browser=True`（订阅场景传 `False` 关闭无头浏览器回退，仍用搜索摘要兜底，控制耗时）。
+  - 新增公开函数 `search_fixed_sites_and_ingest(question, plan=, top_k=)`：只走中国新闻网/钛媒体固定站点入库并返回 `SearchOutcome`，供订阅在“通用搜索没有新鲜且相关候选”时兜底。
+- **`subscription_search 1.2.0`**（`backend/app/skills/packages/subscription_search/{manifest.json,SKILL.md,scripts/adapter.py}`）：
+  - 使用自定义 `QueryPlan`（`BUSINESS_NEWS` + 主查询）调用 `search_and_ingest(..., extra_queries=聚焦子查询, quality_rank=True, use_browser=False)`。
+  - **收集本轮全部候选文档**：从 `outcome.tool_calls` 的 `web_fetch.document_id`、`kb_refresh.document_ids` 与 `outcome.chunks` 收集文档 ID（去重）；读取 `documents` 与 `chunks` 表全部切片，按关键词命中排序挑最多 3 个切片拼接为证据内容（上限 1600 字）；数据库无对应文档时回退 `outcome.chunks`（兼容离线替身）。
+  - **过滤与排序**：排除 `exclude_document_ids`；超 `lookback_days` 剔除；无发布时间但 `created_at` 在本轮 45 分钟内且命中主题的文档可作“首次发现”候选（`publish_time=null`）；其余无发布时间旧文档剔除；相关性要求命中关键词，多段主题还要求命中主体词；按相关性与时效排序取前 `limit`（最多 3）篇，每篇只返回 1 条合并结果（避免同文档多切片重复引用）。
+  - **固定站点兜底**：若通用搜索筛选后无候选且本轮尚未调用过固定站点，则调用 `search_fixed_sites_and_ingest(主查询, plan)`，同样按排除/时效/相关性筛选；通用搜索零候选但固定站点有新鲜相关候选时也可入选。
+  - 返回新增 `diagnostics`：`query_used`、`extra_queries`、`tool_candidates`、`excluded_documents`、`candidate_documents`、`stale_documents`、`unknown_time_documents`、`fresh_documents`、`irrelevant_documents`、`relevant_documents`、`selected_documents`、`fixed_site_fallback`。`manifest` `version=1.2.0`、`timeout_seconds=120`（上限保持 120）、`output_schema` 增加 `diagnostics`。
+  - `SKILL.md` 同步检索与筛选规则，修正原“不降级固定站点”口径为“无新鲜相关候选时可尝试固定站点兜底，商品/价格问题不走该兜底”。
+- **发布时间解析兜底** `backend/app/search/crawler.py`：`_extract_published(soup, html, url=None)` 在 meta / `<time>` / JSON-LD 均无日期时，尝试从文章 URL 路径推断日期（`/2026/12/24/`、`/2026-12-24/`、`/20261224/`），按当天 23:59:59 返回，避免当天文章被“最近 N 天”边界误判过期。
+- **摘要质量门槛与不推空摘要** `backend/app/rag/prompt.py`、`backend/app/services/subscriptions.py`：
+  - `SUBSCRIPTION_DIGEST_PROMPT` 要求每个要点写出具体主体/动作/关键信息（政策名称、产品型号、金额、时间、适用范围），不复述主题；资料不足/无关/只有旧闻时只回答“本次没有可推送的实质新增信息。”，不标引用、不凑要点；保留“发布时间未知（首次发现）”不猜日期。
+  - 新增 `_is_substantive_digest(answer, citations)`：要求摘要长度 ≥12、`citations` 非空、至少一个 `[编号]` 命中有效引用索引，且开头 160 字内没有“无法提取/无法生成/没有发现/没有新增/无实质/证据不足/无法确认…”等拒答且无转折词的表述；不满足时 `execute_subscription` 记为 `NO_CHANGE`（`diagnostics.reason=NO_SUBSTANTIVE_DIGEST`），不创建 Delivery、不推送。
+  - 无候选的 `NO_CHANGE` 记录 `reason=NO_FRESH_RELEVANT_DOCUMENTS`；`cursor_json.diagnostics` 在运行结束、投递成功游标推进后均保留（原 `deliver_delivery` 重写 cursor 时保留 diagnostics）。
+  - `run_dict` 新增 `diagnostics` 字段；`_report_text` 对无发布时间引用标记“发布时间：未知（首次发现）”。
+- **`subscription_digest`** `backend/app/workflows/definitions/subscription_digest.json` 版本升 `1.2.0`，描述同步（节点结构未变）。
+- **前端** `frontend/src/views/SubscriptionsView.vue`：运行记录卡片新增 `runDiagnosticText(run)`，有 diagnostics 时显示“检索诊断：候选 N 篇，已推送排除 N 篇，超时效 N 篇，时间未知 N 篇，不相关 N 篇，入选 N 篇，已尝试固定站点兜底；摘要缺少可引用实质新增，未推送”。
+
+### 34.3 验证结果
+
+- 新增 `backend/tests/test_subscription_search_quality.py` 6 项：
+  1. `test_focused_queries_and_terms_split_subject_and_facets`；
+  2. `test_rank_search_results_prefers_articles_over_homepages`；
+  3. `test_subscription_search_collects_all_fetched_documents_and_full_chunks`（语义 Top-K 只返回旧文，仍从本轮全部 `web_fetch` 文档全切片筛出 doc 好文与“首次发现”无日期新文，过期旧文被淘汰）；
+  4. `test_subscription_search_requires_subject_and_falls_back_to_fixed_sites`（无关“基金财报”不命中主体词“小米”被过滤，触发固定站点并选中“小米发布新车与季度财报”）；
+  5. `test_orchestrator_merges_extra_query_results`（主查询+聚焦子查询均调用，工具调用含 `extra_query=True`）；
+  6. `test_crawler_url_date_fallback`。
+- `backend/tests/test_subscriptions.py` 新增 1 项 `test_execute_subscription_does_not_deliver_non_substantive_digest`：模型回答“根据当前提供的检索资料，无法提取出关于该主题的具体新增动态。[1]”时状态 `NO_CHANGE`、`delivery is None`、飞书未调用、`diagnostics.reason=NO_SUBSTANTIVE_DIGEST` 且无 Delivery 行。
+- 后端全量：`pytest -q` → **`221 passed in 52.74s`**（原 214 + 7）；`python -m compileall -q app` 通过；前端 `npm run build` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已通过 `git checkout --` 恢复。
+- 只读验证开发库既有文档 `_select_candidates`（不联网）：查询“新能源汽车行业最新动态”、lookback=7 时，doc88 入选（`publish_time=2026-12-23T01:25:13+00:00`, 命中“新能源”, 内容 1171 字），doc89 计入 `unknown_time_documents=1`（非本轮入库且无发布时间），doc90 计入 `stale_documents=1`（12-10 超窗），`selected_documents=1`；直接对应原 `NO_CHANGE` 原因。
+- 未执行：未重启后端并做真实订阅在线复测；开发库 `skills`/`workflows` 版本记录将在下次后端启动 `register_configured_skills()/register_configured_workflows()` 时同步为 `subscription_search 1.2.0`、`subscription_digest 1.2.0`（离线测试库已通过同路径注册）；未做真实浏览器点击验证前端诊断展示；未做真实 Ollama/外部模型摘要质量评估。
+
+### 34.4 已知边界与下一步
+
+- 订阅检索关闭了浏览器渲染回退（`use_browser=False`），依赖 JS 渲染的页面只能使用搜索摘要兜底，可能降低正文完整度；这样可避免 120 秒超时。
+- 无发布时间的新文档只在 `created_at` 入库 45 分钟内可作“首次发现”候选；旧的无日期页面仍不纳入。若首次运行未推送且未成功投递，45 分钟后同一无日期文档不再入选，需重新搜索抓取才能再次获得日期未知候选。
+- 相关性基于 jieba 关键词与主体词（非语义模型），极端同义词/简称（如“小米”与“小米集团”通常可命中，“新能源车”与“新能源汽车”可能仅命中“新能源”）可能漏选或误选；摘要空话/拒答判断为启发式（有效引用+拒答短语+转折词），可能误拦或漏拦极端措辞。
+- 固定站点兜底仍依赖中国新闻网/钛媒体公开列表/RSS 的关键词匹配与站点可达性；检索仍受 120 秒 Skill 超时与搜索引擎可用性影响，长主题只增加 1 个聚焦子查询且不增加抓取名额控制耗时。
+- 下一步建议：① 重启后端（同步 Skill/Workflow 版本）后，对“新能源汽车行业最新动态”订阅点“立即执行”，确认返回值 `SUCCEEDED`、运行诊断为候选 1+、飞书摘要包含 doc88 的新能源车险/欧盟政策/小鹏 Robotaxi 等实质内容与引用；再对“小米公司动态追踪”复测不超时且摘要为具体财报/产品动态；② 若仍出现摘要空话，可在 `diagnostics.reason=NO_SUBSTANTIVE_DIGEST` 时查看 workflow_run 的 `state.answer` 调整 Prompt/门槛；③ 继续按原队列做归档分页搜索、管理员工作流管理页、Redis/MySQL 部署加固，功能收尾后再做 P3 评测集；MCP 仍按用户要求后置。
+
+## 35. 管理员工作流管理页（2026-12-25）
+
+### 35.1 背景与目标
+
+- 已有 `workflows / workflow_versions / workflow_runs` 与普通用户接口，但普通用户 `GET /api/v1/workflows` 只返回启用项，管理员没有统一入口查看停用工作流、版本历史、启停状态和全局运行记录；前端也只有 `/skills` 与账户页内置管理面板，没有 `/workflows` 页面。
+- 本轮目标：补齐与现有 `/skills` 管理页风格一致的管理员工作流管理页及配套 ADMIN 接口，并同步导航入口、测试与文档；不做 MCP，不做浏览器点击验收，不修改用户文档。
+
+### 35.2 后端实现
+
+- **`backend/app/workflows/registry.py`** 新增管理员视图函数：
+  - `list_admin_workflows()`：查询全部工作流（含停用），按 `workflow_id` 排序；附加 `current_version`、`node_count`、`version_count`、`run_count` 与 `last_run`（最近一条 `workflow_runs` 的运行 ID/状态/用户名/版本/开始结束时间/耗时/回答摘要/错误）；使用一次分组计数和一次子查询取每个工作流最新运行，避免逐行 N+1 查询。
+  - `get_admin_workflow(workflow_id)`：返回当前工作流名称/描述/启停/当前版本/完整 `definition`/扁平 `nodes`，以及全部 `versions`（每项含 `version/status/current/name/description/node_count/definition/created_at`）。
+  - `set_workflow_enabled(workflow_id, enabled)`：更新 `workflow.enabled` 并将当前版本状态在 `ACTIVE/DISABLED` 间切换；停用不删除版本与历史运行。
+  - `activate_workflow_version(workflow_id, version_number)`：查找目标版本，将其他版本置 `DEPRECATED`、目标置 `ACTIVE`（若工作流停用则 `DISABLED`），同步 `workflow.current_version/name/description`；版本不存在返回 `404/40406`。
+  - `list_admin_workflow_runs(workflow_id, limit=20, offset=0, status=None)`：跨用户分页查询该工作流执行记录，可按 `status` 过滤（`SUCCEEDED/FAILED/RUNNING/WAITING_HUMAN`），关联 `users` 返回 `username`，摘要包含 `answer_preview`（最多 200 字）、`error`（最多 300 字）与 `duration_ms`。
+  - `register_definition(..., preserve_state=True)` 调整：记录磁盘版本是否已登记过；若 `preserve_state=True` 且工作流已存在、磁盘版本已登记过、当前 `current_version` 与磁盘版本不同，则保留管理员回滚后的当前版本与启停状态，仅整理版本状态；只有磁盘版本首次出现时才自动切换 `current_version`。`preserve_state=False`（管理员 API 注册新版本）行为保持原样。
+- **`backend/app/api/workflows.py`** 新增 6 个 ADMIN 接口，全部依赖 `require_admin`（普通用户 `403/40301`）：
+  - `GET /api/v1/admin/workflows` → `{items, total}`
+  - `GET /api/v1/admin/workflows/{workflow_id}`
+  - `POST /api/v1/admin/workflows/{workflow_id}/enable`
+  - `POST /api/v1/admin/workflows/{workflow_id}/disable`
+  - `POST /api/v1/admin/workflows/{workflow_id}/versions/{version}/activate`
+  - `GET /api/v1/admin/workflows/{workflow_id}/runs?status=&limit=&offset=`（`limit` 1～100，`offset` ≥0）
+  - 单条运行完整状态复用既有 `GET /api/v1/workflow-runs/{run_id}`；该接口此前已支持 ADMIN 读取任意用户运行记录，本轮前端直接复用。
+
+### 35.3 前端实现
+
+- 新增 `frontend/src/api/workflows.js`：封装 `workflowsApi.adminList/adminDetail/adminEnable/adminDisable/adminActivateVersion/adminRuns/adminRunDetail`，沿用 `client.js` 的 JWT 与 `ApiError` 处理。
+- 新增 `frontend/src/views/WorkflowsView.vue` 与路由 `/workflows`（name `workflows`）：
+  - 仅 ADMIN 显示管理内容，非管理员显示权限提示并返回对话工作台；沿用现有侧栏与 `SkillsView` 视觉样式，401 自动退出登录跳转 `/login`。
+  - 概览统计（工作流总数/已启用/累计执行）与全部工作流表（含停用）：工作流名称/ID、当前版本、节点/版本数、累计执行、最近执行状态与用户时间、启停状态、查看与启停操作；点击“查看”加载详情。
+  - 当前工作流详情：描述、启停按钮、元信息网格（workflow_id、当前版本、节点数、版本数、累计执行、更新时间、是否持久化会话）。
+  - 节点编排表：节点 ID、类型中文标签、流转目标（next 或 condition 的 true/false 分支）、关键配置（skill_id、prompt_id/input_from、条件字段/操作符/值、memory 条数、end 固定回答摘要）。
+  - 版本历史表：版本、名称、节点数、状态标签（当前生效/历史版本/已停用）、创建时间、“设为当前版本”按钮（二次确认）。
+  - 执行记录：状态下拉筛选（全部/成功/失败/运行中/等待人工），分页（每页 10 条），表格显示运行 ID、状态、用户（含 ID）、版本、耗时、开始时间、结果摘要；点击“查看详情”打开弹窗加载 `/workflow-runs/{run_id}`，展示状态、版本、用户/会话 ID、时间、Trace ID、最终回答、错误与完整 `state` JSON。
+- 导航入口：`ChatView.vue`、`SubscriptionsView.vue`、`AccountView.vue`、`SkillsView.vue` 侧栏新增管理员“工作流管理”链接；`WorkflowsView.vue` 侧栏保留对话工作台/订阅推送/账户与额度/Skill 管理/工作流管理，并以当前页高亮。
+- 管理员账号沿用开发库 `admin / admin123`（role=ADMIN），页面不提供工作流定义在线编辑或新版本发布表单。
+
+### 35.4 验证结果
+
+- 新增 `backend/tests/test_admin_workflows.py` 4 项（带清理 fixture，避免测试自定义工作流与运行记录污染共享测试库）：
+  1. `test_admin_workflow_routes_require_admin`：普通用户访问 4 个管理路由均 403/40301；
+  2. `test_admin_lists_workflows_and_versions_with_detail`：管理员列表含内置工作流与统计字段，详情返回当前版本、节点与版本历史；
+  3. `test_admin_disable_enable_and_version_rollback_persists`：自建 `admin_wf_*` 验证 1.0.0→1.1.0 后回滚 1.0.0、启动同步保留回滚、首次发现 1.2.0 自动切换、停用后普通用户列表隐藏且运行 404、重新启用恢复、缺失工作流返回 404/40406；
+  4. `test_admin_workflow_runs_are_global_filterable_and_readable`：全局运行记录总量/排序/用户名/耗时/回答摘要/错误、状态过滤分页、管理员读取单条完整运行 `state`、列表最近运行摘要与 `run_count`。
+- 后端全量：`pytest -q` → **`225 passed in 54.41s`**（原 221 + 4）；`python -m compileall -q app` 通过；前端 `npm run build` 通过（Vite 8.4.4，新增 `WorkflowsView` 构建产物）；测试副作用 `data/logs/mcp_audit.jsonl` 已通过 `git checkout --` 恢复。
+- 未执行：未重启本机后端并在真实浏览器中点击 `/workflows` 复测；未对开发库执行真实停用/版本切换操作（接口逻辑由临时测试库验证）；未做在线工作流执行与新版本发布页面；未提交 Git。
+
+### 35.5 已知边界与下一步
+
+- 管理员工作流页目前只提供查看、启停、版本回滚与运行记录，不提供工作流定义在线编辑/注册新版本表单（新版本仍通过 `POST /api/v1/workflows` 或修改 `definitions/*.json` 后重启同步）；`activate` 回滚仅靠 `current_version` 指针，不隔离磁盘定义文件，若后续修改同版本号的 JSON 内容会触发 `409/40906` 而不是热替换。
+- `last_run` 与运行列表摘要只展示 `answer_preview`/`error`，完整节点状态在弹窗中按需读取 `/workflow-runs/{run_id}`；运行记录按 `workflow_runs.id` 倒序分页，尚无全文搜索或按时间范围过滤。
+- 下一步建议：① 本机重启后端与前端 dev server 后，用 `admin / admin123` 打开 `/workflows`，确认能看到 `business_news 1.1.0`、`subscription_digest 1.2.0`（重启同步后）及既有运行记录，并手工验证停用/启用与执行记录弹窗；② 转入原队列：归档会话列表加载更多与关键词搜索、订阅检索真实验收、Redis Lua 预扣/多实例共享限流与 MySQL 迁移验证；③ 功能收尾后再做 P3 评测集；MCP 仍按用户要求后置。

@@ -5,7 +5,7 @@
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
-> 实现状态（2026-12-22）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry（内置 `news_search 1.0.0`、`subscription_search 1.0.1`、`subscription_manage 1.0.0`、`notification_push 1.0.0`，`cs_faq` 已删除）、独立非流式的 `business_news 1.1.0` 商业资讯工作流、`subscription_digest 1.1.0` 订阅摘要后端 MVP，以及 **P2 Agent Runtime（`/api/v1/agent/run`、`/api/v1/agent-runs*`、`agent_runs` 表、规则意图路由、最多 6 轮工具循环与写操作确认门）**。订阅部分包含三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录、失败重投、活动运行占坑（`active_key`）与投递 CAS（`claim_delivery`）；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行与重启恢复等脱敏证据仍需按 `docs/handoff.md` 归档；前端订阅页已实现（`/subscriptions`），聊天页新增默认关闭的“智能体模式”开关，关闭时保持原 SSE 行为。知识库只保留通用搜索按需入库资料（2026-12-20：清理种子后 35 篇文档 / 85 个切片，随后随真实对话与测试运行自然增长，当前校验为 49 篇 / 137 个切片，以实际查询为准），固定来源种子批次已移除。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；**百度、360 与平台检索都没有可用结果（搜索为空、全部引擎失败或抓取后没有可入库片段）时，非商品问题降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词匹配文章、入库后再限定新文档回查（来源“中国新闻网（站内检索）”/“钛媒体（站内检索）”，`tool_calls` 记录 `fixed_site_search`）；两个固定站点也无匹配结果或搜索被禁用时，`tool_calls` 保留失败状态并由 Prompt 告知模型回答“检索暂时失败”，不伪装成“没有相关资料”；商品/价格问题不走该降级；**原聊天接口 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流与 `/agent/run` 返回真实 `run_id`。已实现 SQLite/MySQL 事务版 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，含预扣、结算、回滚、管理员模拟充值、对账；聊天 SSE、工作流 LLM 节点、Agent 工具循环已接入；余额不足返回 HTTP 429 / code 42902；前端新增 `/account` 页面），Redis Lua 预扣与 API 级 42901 限流仍为后续目标。
+> 实现状态（2026-12-22）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry（内置 `news_search 1.1.0`、`subscription_search 1.2.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0`，`cs_faq` 已删除）、独立非流式的 `business_news 1.1.0` 商业资讯工作流、`subscription_digest 1.2.0` 订阅摘要后端 MVP，以及 **P2 Agent Runtime（`/api/v1/agent/run`、`/api/v1/agent-runs*`、`agent_runs` 表、规则意图路由、最多 6 轮工具循环与写操作确认门）**。订阅部分包含三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录、失败重投、活动运行占坑（`active_key`）与投递 CAS（`claim_delivery`）；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行与重启恢复等脱敏证据仍需按 `docs/handoff.md` 归档；前端订阅页已实现（`/subscriptions`），聊天页新增默认关闭的“智能体模式”开关，关闭时保持原 SSE 行为。知识库只保留通用搜索按需入库资料（2026-12-20：清理种子后 35 篇文档 / 85 个切片，随后随真实对话与测试运行自然增长，当前校验为 49 篇 / 137 个切片，以实际查询为准），固定来源种子批次已移除。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；**百度、360 与平台检索都没有可用结果（搜索为空、全部引擎失败或抓取后没有可入库片段）时，非商品问题降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词匹配文章、入库后再限定新文档回查（来源“中国新闻网（站内检索）”/“钛媒体（站内检索）”，`tool_calls` 记录 `fixed_site_search`）；两个固定站点也无匹配结果或搜索被禁用时，`tool_calls` 保留失败状态并由 Prompt 告知模型回答“检索暂时失败”，不伪装成“没有相关资料”；商品/价格问题不走该降级；**原聊天接口 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流与 `/agent/run` 返回真实 `run_id`。已实现 SQLite/MySQL 事务版 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，含预扣、结算、回滚、管理员模拟充值、对账；聊天 SSE、工作流 LLM 节点、Agent 工具循环已接入；余额不足返回 HTTP 429 / code 42902；前端新增 `/account` 页面），Redis Lua 预扣与 API 级 42901 限流仍为后续目标。
 
 ## 1. 通用约定
 
@@ -228,7 +228,7 @@ data: {"code": 50201, "message": "模型服务暂时不可用", "trace_id": "8f1
 | `POST` | `/skills/{skill_id}/invoke` | USER | 按当前版本调用，参数为 `{"arguments": {}}` |
 | `GET` | `/skills/{skill_id}/calls` | ADMIN | 查询版本、状态、耗时、trace_id 与结果审计 |
 
-当前已注册内置 Skill：`news_search 1.0.0`（`news:search`，`data_scope=public`）、`subscription_search 1.0.1`（`news:search`，`public`）、`subscription_manage 1.0.0`（`subscription:manage`，`self`）、`notification_push 1.0.0`（`notification:push`，`self`）。历史实验骨架 `cs_faq` 已删除。角色权限：USER 可调用前三个权限（`news:search`、`subscription:manage`、`notification:push`）；SERVICE（MCP）仅 `news:search`；ADMIN 放行全部；`data_scope=self` 且无登录用户身份返回 `403/40302`，缺少权限返回 `403/40303`。
+当前已注册内置 Skill：`news_search 1.1.0`（`news:search`，`data_scope=public`）、`subscription_search 1.2.0`（`news:search`，`public`）、`subscription_manage 1.3.0`（`subscription:manage`，`self`）、`notification_push 1.1.0`（`notification:push`，`self`）。历史实验骨架 `cs_faq` 已删除。角色权限：USER 可调用前三个权限（`news:search`、`subscription:manage`、`notification:push`）；SERVICE（MCP）仅 `news:search`；ADMIN 放行全部；`data_scope=self` 且无登录用户身份返回 `403/40302`，缺少权限返回 `403/40303`。
 
 `subscription_manage 1.0.0` 调用示例（写动作 `confirm=false` 仅返回预览，`confirm=true` 才落库）：
 
@@ -344,8 +344,16 @@ REST 调用 `POST /api/v1/skills/subscription_manage/invoke` / `POST /api/v1/ski
 | `POST` | `/workflows` | ADMIN | 注册/更新工作流版本 |
 | `POST` | `/workflows/{workflow_id}/validate` | ADMIN | 校验流程定义 |
 | `POST` | `/workflows/{workflow_id}/run` | USER | 同步执行当前启用版本，返回完整运行记录 |
-| `GET` | `/workflow-runs/{run_id}` | USER（自己的） | 执行状态与节点状态 |
+| `GET` | `/workflow-runs/{run_id}` | USER（自己的）/ ADMIN（任意） | 执行状态与节点状态 |
 | `GET` | `/workflow-runs?conversation_id=` | USER | 当前用户关联某会话的运行记录 |
+| `GET` | `/admin/workflows` | ADMIN | 全部工作流（含停用），带当前版本、节点数、版本数、执行次数与最近一次执行摘要 |
+| `GET` | `/admin/workflows/{workflow_id}` | ADMIN | 工作流当前定义、节点列表、全部版本历史（含各版本 definition 与状态） |
+| `POST` | `/admin/workflows/{workflow_id}/enable` | ADMIN | 启用工作流并将当前版本置为 `ACTIVE` |
+| `POST` | `/admin/workflows/{workflow_id}/disable` | ADMIN | 停用工作流并将当前版本置为 `DISABLED`，历史运行记录保留 |
+| `POST` | `/admin/workflows/{workflow_id}/versions/{version}/activate` | ADMIN | 切换当前生效版本（回滚），不修改历史版本定义 |
+| `GET` | `/admin/workflows/{workflow_id}/runs?status=&limit=&offset=` | ADMIN | 该工作流全局执行记录（所有用户），`limit` 默认 20、最大 100，可按状态过滤并分页 |
+
+管理员工作流接口（2026-12-25 新增）均要求 ADMIN，普通用户访问返回 `403 / 40301`；工作流或版本不存在返回 `404 / 40406`。`GET /admin/workflows` 返回 `{items, total}`，每项含 `workflow_id/name/description/enabled/current_version/node_count/version_count/run_count/last_run/created_at/updated_at`；`last_run` 含 `run_id/status/username/started_at/finished_at`。详情返回当前 `definition`、扁平 `nodes`、`versions`（每项含 `version/status/current/definition/node_count/created_at`）。执行记录返回 `{workflow_id, items, total, limit, offset}`，摘要项含 `run_id/workflow_version/conversation_id/user_id/username/status/trace_id/started_at/finished_at/duration_ms/answer_preview/error`；点击单条详情继续使用 `GET /workflow-runs/{run_id}`（ADMIN 可读取任意用户运行完整 `state`）。版本切换用于回滚：重启时 `register_configured_workflows()` 若发现磁盘版本已登记过且当前版本被管理员切到其他版本，会保留管理员的当前版本选择；首次发现的新磁盘版本仍按原逻辑自动成为当前版本。停用后普通用户 `GET /workflows` 不再返回该工作流，`POST /workflows/{id}/run` 返回 `404 / 40406`。
 
 当前内置 `business_news` 的核心定义如下，完整文件为 `backend/app/workflows/definitions/business_news.json`：
 
@@ -450,7 +458,7 @@ Content-Type: application/json
 
 创建请求使用顶层 `query`，不使用 `topic_type` / `query_config` 入参；`topic_type` 固定为 `NEWS`，`query_config` 当前只保存 `query`。`schedule_type` 为 `interval` 或 `cron`；interval 表达式支持秒数及 `30m`/`1h`/`1d` 等，范围为 60 秒～31 天；`cron` 为五字段表达式；时区必须有效。名称 1～128 字符，主题经空白归一后 2～500 字符，投递目标只接受 `https://open.feishu.cn/open-apis/bot/v2/hook/<token>`，签名密钥最长 256 字符。
 
-手动执行和定时执行都创建 `subscription_run`，并关联现有 `workflow_run.id`；运行状态为 `RUNNING / SUCCEEDED / NO_CHANGE / FAILED / DELIVERY_FAILED`，投递状态为 `PENDING / SENDING / SUCCEEDED / FAILED`。工作流无新增证据时返回 `NO_CHANGE`，不调用模型、不创建投递；有增量时生成带引用摘要，投递成功后才把本次文档 ID 合并进已推送游标（最多 500 个）并更新 `last_success_at`。
+手动执行和定时执行都创建 `subscription_run`，并关联现有 `workflow_run.id`；运行状态为 `RUNNING / SUCCEEDED / NO_CHANGE / FAILED / DELIVERY_FAILED`，投递状态为 `PENDING / SENDING / SUCCEEDED / FAILED`。运行记录新增 `diagnostics`（来自 `cursor_json.diagnostics`）：`query_used`、`extra_queries`、`tool_candidates`、`excluded_documents`、`candidate_documents`、`stale_documents`、`unknown_time_documents`、`fresh_documents`、`irrelevant_documents`、`relevant_documents`、`selected_documents`、`fixed_site_fallback`，失败/无变化时可能带 `reason`（`NO_FRESH_RELEVANT_DOCUMENTS` / `NO_SUBSTANTIVE_DIGEST`）。`subscription_search 1.2.0` 不再只看语义 Top-K：它收集本轮 `web_fetch`/`kb_refresh` 的全部文档 ID、读取数据库全部切片后筛选；无发布时间但本轮新入库且命中主体词的文档可作“首次发现”候选（`publish_time=null`），通用搜索无新鲜相关候选时尝试中国新闻网/钛媒体兜底。工作流无新增证据时返回 `NO_CHANGE`，不调用模型、不创建投递；候选资料生成的摘要若没有有效引用、或模型明确表示无法提取/无实质新增，也记录 `NO_CHANGE`（`diagnostics.reason=NO_SUBSTANTIVE_DIGEST`）且不创建投递；有实质增量时生成带引用摘要，投递成功后才把本次文档 ID 合并进已推送游标（最多 500 个）并更新 `last_success_at`。
 
 调度幂等键为 `subscription_id + scheduled_at`；同一订阅同时只允许一个 `RUNNING` 运行（`subscription_runs.active_key = str(subscription_id)` 唯一占坑，终态清空），并发手动或定时执行冲突返回 `409 / 40902`（“订阅已有运行中的任务”或“订阅已有运行中的任务或该时段已执行”）。`subscriptions.request_key`（可空，`(user_id, request_key)` 唯一索引）供 `subscription_manage create` 幂等，同一用户重复 `request_key` 返回既有订阅；`ensure_runtime_schema` 在启动时幂等补列/建索引。投递幂等键为 `subscription-run:<run_id>:digest`；发送前通过 `claim_delivery` 原子抢占（仅 `PENDING/FAILED → SENDING` 且 `attempt_count+1`），并发重试中未抢到发送权的请求返回 `409 / 40903`（“投递正在发送中”或“投递状态正在变化，请稍后重试”），已 `SUCCEEDED` 的投递幂等返回既有运行结果、不重发。分析成功、推送失败时只通过重试接口重投，不重新搜索或生成。测试消息使用 `trigger_type=TEST` 的合成运行与独立幂等键 `subscription-test:<subscription_id>:<request_key>`，`GET /subscription-runs` 与 `GET /subscription-runs/{id}` 默认过滤 `TEST` 运行，不写入订阅游标。Webhook 和签名密钥使用 Fernet 加密后保存，接口只返回末 4 位掩码，不能以明文出现在响应、日志或审计摘要中。当前没有自动退避重试；`SENDING` 阶段进程崩溃时无法确认第三方是否收到，重启恢复会将其标为失败并要求人工核对后重试。
 

@@ -31,6 +31,11 @@ const router = createRouter({
       component: () => import('../views/SkillsView.vue'),
     },
     {
+      path: '/workflows',
+      name: 'workflows',
+      component: () => import('../views/WorkflowsView.vue'),
+    },
+    {
       path: '/:pathMatch(.*)*',
       redirect: '/',
     },

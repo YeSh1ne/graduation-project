@@ -656,3 +656,38 @@ def test_subscription_api_secrets_manual_run_and_owner_isolation(monkeypatch) ->
             assert db.get(Subscription, subscription_id) is None
             assert db.query(SubscriptionRun).filter_by(subscription_id=subscription_id).count() == 0
             assert db.query(Delivery).filter_by(subscription_id=subscription_id).count() == 0
+
+
+def test_execute_subscription_does_not_deliver_non_substantive_digest(
+    monkeypatch, user
+) -> None:
+    subscription_id = _subscription(user)
+    result = _workflow_result()
+    result["state"]["answer"] = (
+        "根据当前提供的检索资料，无法提取出关于该主题的具体新增动态。[1]"
+    )
+    result["state"]["nodes"]["retrieve"]["result"]["diagnostics"] = {
+        "candidate_documents": 3,
+        "selected_documents": 1,
+    }
+    sent: list[str] = []
+    monkeypatch.setattr(
+        "app.services.subscriptions.run_workflow", lambda *args, **kwargs: result
+    )
+    monkeypatch.setattr(
+        "app.services.subscriptions.send_feishu",
+        lambda webhook, report, secret="": sent.append(report) or "ok",
+    )
+
+    run = execute_subscription(subscription_id, user_id=user.id)
+
+    assert run["status"] == "NO_CHANGE"
+    assert run["delivery"] is None
+    assert sent == []
+    assert run["diagnostics"]["candidate_documents"] == 3
+    assert run["diagnostics"]["reason"] == "NO_SUBSTANTIVE_DIGEST"
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(Delivery).where(Delivery.subscription_id == subscription_id)
+        ).all()
+        assert rows == []

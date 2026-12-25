@@ -1,8 +1,8 @@
 {
   "workflow_id": "subscription_digest",
   "name": "订阅增量摘要",
-  "version": "1.1.0",
-  "description": "搜索并抓取订阅主题公开资讯，排除已成功推送的文档，有增量证据时生成带引用摘要，否则明确无新增。",
+  "version": "1.2.0",
+  "description": "围绕订阅主题聚焦搜索并从本轮全部入库文档中筛选新鲜、相关、未推送的增量证据；有证据时生成带引用摘要，摘要无可引用实质新增时不推送。",
   "enabled": true,
   "persist_conversation": false,
   "nodes": [

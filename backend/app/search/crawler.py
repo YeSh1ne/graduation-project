@@ -77,6 +77,11 @@ _CN_DATETIME_RE = re.compile(
 )
 _CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([A-Za-z0-9_-]+)", re.I)
 _JSON_LD_DATE_RE = re.compile(r'"datePublished"\s*:\s*"([^"]+)"', re.I)
+_URL_DATE_RES = (
+    re.compile(r"/(20\d{2})/(\d{1,2})/(\d{1,2})(?:/|$)"),
+    re.compile(r"/(20\d{2})-(\d{1,2})-(\d{1,2})(?:/|$)"),
+    re.compile(r"/(20\d{2})(\d{2})(\d{2})(?:/|$)"),
+)
 
 
 @dataclass(slots=True)
@@ -197,7 +202,9 @@ def _extract_source(soup: BeautifulSoup, url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
-def _extract_published(soup: BeautifulSoup, html: str) -> datetime | None:
+def _extract_published(
+    soup: BeautifulSoup, html: str, url: str | None = None
+) -> datetime | None:
     meta_value = _meta_content(soup, _PUBLISHED_META_KEYS)
     parsed = _parse_datetime(meta_value)
     if parsed:
@@ -210,7 +217,22 @@ def _extract_published(soup: BeautifulSoup, html: str) -> datetime | None:
             return parsed
     match = _JSON_LD_DATE_RE.search(html)
     if match:
-        return _parse_datetime(match.group(1))
+        parsed = _parse_datetime(match.group(1))
+        if parsed:
+            return parsed
+    # 页面没有结构化发布时间时，尝试从文章 URL 中的日期推断（按当天结束时间，
+    # 避免“最近 N 天”边界上把当天文章误判过期）。
+    if url:
+        path = urlsplit(url).path or ""
+        for pattern in _URL_DATE_RES:
+            found = pattern.search(path)
+            if not found:
+                continue
+            year, month, day = (int(item) for item in found.groups())
+            try:
+                return datetime(year, month, day, 23, 59, 59)
+            except ValueError:
+                continue
     return None
 
 
@@ -233,7 +255,7 @@ def parse_html(html: str, url: str) -> FetchedPage | None:
     soup = BeautifulSoup(html, "lxml")
     title = _extract_title(soup, url)
     source = _extract_source(soup, url)
-    publish_time = _extract_published(soup, html)
+    publish_time = _extract_published(soup, html, url)
 
     for tag in soup(_NOISE_TAGS):
         tag.decompose()

@@ -158,6 +158,40 @@
           </svg>
         </router-link>
 
+        <router-link v-if="isAdmin" class="subscription-entry" :to="{ name: 'workflows' }">
+          <span class="subscription-entry-icon" aria-hidden="true">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="3" y="4" width="6" height="5" rx="1" />
+              <rect x="15" y="4" width="6" height="5" rx="1" />
+              <rect x="9" y="15" width="6" height="5" rx="1" />
+              <path d="M6 9v3h12V9M12 12v3" />
+            </svg>
+          </span>
+          <span class="subscription-entry-copy">
+            <strong>工作流管理</strong>
+            <small>定义 · 版本 · 执行记录</small>
+          </span>
+          <svg
+            class="subscription-entry-arrow"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+        </router-link>
+
         <div class="session-tabs" role="tablist" aria-label="会话分类">
           <button
             type="button"

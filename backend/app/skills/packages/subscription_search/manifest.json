@@ -1,8 +1,8 @@
 {
   "skill_id": "subscription_search",
   "name": "订阅增量资讯搜索",
-  "version": "1.1.0",
-  "description": "通过百度、360 爬虫搜索并抓取商业资讯，排除已成功推送的文档后返回增量证据。",
+  "version": "1.2.0",
+  "description": "围绕订阅主题聚焦搜索并抓取商业资讯，从本轮全部入库文档中筛出新鲜、相关且未推送的增量证据；无新鲜候选时尝试中国新闻网、钛媒体兜底。",
   "entry": "app.skills.packages.subscription_search.scripts.adapter:run",
   "input_schema": {
     "type": "object",
@@ -30,9 +30,10 @@
       "document_ids": {"type": "array", "items": {"type": "integer"}},
       "search_results": {"type": "integer", "minimum": 0},
       "ingested_documents": {"type": "integer", "minimum": 0},
-      "errors": {"type": "array", "items": {"type": "string"}}
+      "errors": {"type": "array", "items": {"type": "string"}},
+      "diagnostics": {"type": "object"}
     },
-    "required": ["query", "mode", "count", "results", "document_ids", "search_results", "ingested_documents", "errors"],
+    "required": ["query", "mode", "count", "results", "document_ids", "search_results", "ingested_documents", "errors", "diagnostics"],
     "additionalProperties": false
   },
   "permissions": ["news:search"],

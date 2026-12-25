@@ -15,12 +15,17 @@ from app.db.models import User
 from app.workflows.definition import WorkflowDefinition
 from app.workflows.engine import run_workflow
 from app.workflows.registry import (
+    activate_workflow_version,
+    get_admin_workflow,
     get_workflow,
     get_workflow_run,
+    list_admin_workflow_runs,
+    list_admin_workflows,
     list_workflow_runs,
     list_workflows,
     parse_definition,
     register_definition,
+    set_workflow_enabled,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["workflows"])
@@ -94,6 +99,75 @@ def execute_workflow(
         trace_id=get_trace_id(request),
     )
     return ok(request, result)
+
+
+@router.get("/admin/workflows", summary="管理员查看全部工作流（含停用）")
+def admin_list_workflows(
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    items = list_admin_workflows()
+    return ok(request, {"items": items, "total": len(items)})
+
+
+@router.get("/admin/workflows/{workflow_id}", summary="管理员查看工作流定义与版本")
+def admin_read_workflow(
+    workflow_id: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(request, get_admin_workflow(workflow_id))
+
+
+@router.post("/admin/workflows/{workflow_id}/enable", summary="管理员启用工作流")
+def admin_enable_workflow(
+    workflow_id: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(request, set_workflow_enabled(workflow_id, True))
+
+
+@router.post("/admin/workflows/{workflow_id}/disable", summary="管理员停用工作流")
+def admin_disable_workflow(
+    workflow_id: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(request, set_workflow_enabled(workflow_id, False))
+
+
+@router.post(
+    "/admin/workflows/{workflow_id}/versions/{version}/activate",
+    summary="管理员切换工作流当前版本",
+)
+def admin_activate_workflow_version(
+    workflow_id: str,
+    version: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(request, activate_workflow_version(workflow_id, version))
+
+
+@router.get("/admin/workflows/{workflow_id}/runs", summary="管理员查看工作流全局执行记录")
+def admin_read_workflow_runs(
+    workflow_id: str,
+    request: Request,
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    status: str | None = Query(default=None, max_length=24),
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(
+        request,
+        list_admin_workflow_runs(
+            workflow_id,
+            limit=limit,
+            offset=offset,
+            status=status,
+        ),
+    )
 
 
 @router.get("/workflow-runs", summary="当前用户的工作流执行记录")

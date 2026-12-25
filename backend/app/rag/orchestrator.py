@@ -32,6 +32,7 @@ from app.search.browser import fetch_rendered_page
 from app.search.crawler import fetch_page, save_snapshot
 from app.search.dates import parse_published_hint
 from app.search.platforms import search_ecommerce_platforms
+from app.search.quality import rank_search_results
 from app.search.service import available_engines, result_dedupe_key, search_web
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,7 @@ def _ingest_search_results(
     max_pages: int | None,
     calls: list[dict[str, Any]],
     errors: list[str],
+    use_browser: bool = True,
 ) -> tuple[list[RetrievedChunk], int, int, int]:
     """抓取搜索结果并入库；返回 (回查片段, 抓取页数, 新入库数, 搜索命中数)."""
     page_budget = (
@@ -167,7 +169,7 @@ def _ingest_search_results(
     page_budget = max(0, page_budget)
     render_budget = (
         max(0, settings.search_browser_max_pages)
-        if settings.search_fetch_enabled and settings.search_browser_enabled
+        if use_browser and settings.search_fetch_enabled and settings.search_browser_enabled
         else 0
     )
     fetched = 0
@@ -470,14 +472,64 @@ def _fixed_site_fallback(
         return [], 0
 
 
+def search_fixed_sites_and_ingest(
+    question: str,
+    *,
+    plan: QueryPlan | None = None,
+    top_k: int | None = None,
+) -> SearchOutcome:
+    """只走固定来源站点（中国新闻网、钛媒体）的检索入库，供订阅无新鲜候选时兜底。"""
+    query = " ".join(question.split()).strip()
+    if not query:
+        return SearchOutcome(mode="none", errors=["查询不能为空"])
+    if not settings.search_enabled or not settings.search_fetch_enabled:
+        return SearchOutcome(
+            mode="none",
+            errors=["搜索功能已关闭"],
+            tool_calls=[{"tool": "fixed_site_search", "status": "disabled"}],
+        )
+    try:
+        plan = plan or classify_query(query)
+    except ValueError as exc:
+        return SearchOutcome(mode="none", errors=[str(exc)])
+    calls: list[dict[str, Any]] = []
+    errors: list[str] = []
+    chunks, ingested = _fixed_site_fallback(
+        query,
+        plan,
+        top_k=top_k,
+        calls=calls,
+        errors=errors,
+    )
+    return SearchOutcome(
+        chunks=chunks,
+        mode="web" if chunks else "none",
+        category=plan.category.value,
+        search_query=query,
+        engines=plan.engines,
+        platforms=plan.platforms,
+        ingested_documents=ingested,
+        errors=errors,
+        tool_calls=calls,
+    )
+
+
 def search_and_ingest(
     question: str,
     *,
     plan: QueryPlan | None = None,
     top_k: int | None = None,
     max_pages: int | None = None,
+    extra_queries: list[str] | None = None,
+    quality_rank: bool = False,
+    use_browser: bool = True,
 ) -> SearchOutcome:
-    """执行“分类 → 搜索（百度→360→固定站点）→ 抓取 → 入库 → 新文档回查”。"""
+    """执行“分类 → 搜索（百度→360→固定站点）→ 抓取 → 入库 → 新文档回查”。
+
+    extra_queries 为可选的聚焦子查询：只增加搜索召回并合并去重，不额外
+    消耗抓取名额；quality_rank=True 时在抓取前按文章形态与关键词相关性
+    对结果重新排序（供订阅检索使用，普通聊天默认保持原顺序）。
+    """
     query = " ".join(question.split()).strip()
     if not query:
         return SearchOutcome(mode="none", errors=["查询不能为空"])
@@ -677,6 +729,77 @@ def search_and_ingest(
             tool_calls=calls,
         )
 
+    focused_extras = [
+        item.strip()
+        for item in (extra_queries or [])
+        if item and item.strip() and item.strip() != query
+    ][:2]
+    if focused_extras:
+        engines_for_extra = plan.engines or available_engines("general")
+        seen_result_keys = {result_dedupe_key(item.url) for item in results}
+        for extra in focused_extras:
+            try:
+                extra_results = search_web(
+                    extra,
+                    category="general",
+                    engines=engines_for_extra,
+                )
+            except SearchNotConfigured as exc:
+                calls.append(
+                    {
+                        "tool": "web_search",
+                        "query": extra,
+                        "engines": list(engines_for_extra),
+                        "status": "not_configured",
+                        "extra_query": True,
+                        "error": str(exc),
+                    }
+                )
+                errors.append(str(exc))
+            except SearchError as exc:
+                calls.append(
+                    {
+                        "tool": "web_search",
+                        "query": extra,
+                        "engines": list(engines_for_extra),
+                        "status": "error",
+                        "extra_query": True,
+                        "error": str(exc),
+                    }
+                )
+                errors.append(str(exc))
+            else:
+                added = 0
+                for item in extra_results:
+                    key = result_dedupe_key(item.url)
+                    if not key or key in seen_result_keys:
+                        continue
+                    seen_result_keys.add(key)
+                    results.append(item)
+                    added += 1
+                calls.append(
+                    {
+                        "tool": "web_search",
+                        "query": extra,
+                        "engines": list(engines_for_extra),
+                        "status": "ok",
+                        "extra_query": True,
+                        "results": len(extra_results),
+                        "added": added,
+                    }
+                )
+    if quality_rank and results:
+        results = rank_search_results(
+            results,
+            query,
+            extra_queries=focused_extras,
+            page_budget=(
+                settings.search_fetch_max_pages
+                if max_pages is None
+                else max(0, max_pages)
+            ),
+        )
+
     chunks: list[RetrievedChunk] = []
     fetched = 0
     ingested = 0
@@ -691,6 +814,7 @@ def search_and_ingest(
                 max_pages=max_pages,
                 calls=calls,
                 errors=errors,
+                use_browser=use_browser,
             )
         except Exception as exc:  # noqa: BLE001 - 编排失败不能让聊天接口崩溃
             logger.exception("搜索结果抓取/入库失败")

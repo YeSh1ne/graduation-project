@@ -44,6 +44,16 @@
             </svg>
             Skill 管理
           </router-link>
+          <router-link v-if="isAdmin" class="side-link" :to="{ name: 'workflows' }">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="6" height="5" rx="1" />
+              <rect x="15" y="4" width="6" height="5" rx="1" />
+              <rect x="9" y="15" width="6" height="5" rx="1" />
+              <path d="M6 9v3h12V9M12 12v3" />
+            </svg>
+            工作流管理
+          </router-link>
         </nav>
 
         <div class="side-note">
@@ -303,6 +313,7 @@
                         结束：{{ run.finished_at ? formatDateTime(run.finished_at) : '—' }}
                       </p>
                       <p v-if="run.error" class="record-error">{{ run.error }}</p>
+                      <p v-if="runDiagnosticText(run)" class="record-time">{{ runDiagnosticText(run) }}</p>
                       <div v-if="run.delivery" class="delivery-line">
                         <span class="badge" :class="`badge--${deliveryTone(run.delivery.status)}`">
                           {{ deliveryStatusLabel(run.delivery.status) }}
@@ -841,6 +852,21 @@ function deliveryStatusLabel(status) {
 
 function triggerLabel(trigger) {
   return triggerMap[trigger] || trigger || '未知'
+}
+
+function runDiagnosticText(run) {
+  const d = run?.diagnostics
+  if (!d || typeof d !== 'object') return ''
+  const parts = []
+  if (Number.isFinite(d.candidate_documents)) parts.push(`候选 ${d.candidate_documents} 篇`)
+  if (d.excluded_documents) parts.push(`已推送排除 ${d.excluded_documents} 篇`)
+  if (d.stale_documents) parts.push(`超时效 ${d.stale_documents} 篇`)
+  if (d.unknown_time_documents) parts.push(`时间未知 ${d.unknown_time_documents} 篇`)
+  if (d.irrelevant_documents) parts.push(`不相关 ${d.irrelevant_documents} 篇`)
+  if (Number.isFinite(d.selected_documents)) parts.push(`入选 ${d.selected_documents} 篇`)
+  if (d.fixed_site_fallback) parts.push('已尝试固定站点兜底')
+  if (d.reason === 'NO_SUBSTANTIVE_DIGEST') parts.push('摘要缺少可引用实质新增，未推送')
+  return parts.length ? `检索诊断：${parts.join('，')}` : ''
 }
 
 function runTone(status) {

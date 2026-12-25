@@ -27,6 +27,10 @@
             <span class="side-dot" aria-hidden="true"></span>
             Skill 管理
           </router-link>
+          <router-link v-if="isAdmin" class="side-link" :to="{ name: 'workflows' }">
+            <span class="side-dot" aria-hidden="true"></span>
+            工作流管理
+          </router-link>
         </nav>
 
         <div class="side-note">
