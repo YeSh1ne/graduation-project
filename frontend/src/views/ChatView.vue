@@ -158,12 +158,32 @@
           </svg>
         </router-link>
 
-        <div class="session-label-row">
-          <p class="sidebar-label">最近会话</p>
-          <span class="session-count">{{ sessions.length }}</span>
+        <div class="session-tabs" role="tablist" aria-label="会话分类">
+          <button
+            type="button"
+            class="session-tab"
+            :class="{ 'is-active': sidebarTab === 'active' }"
+            role="tab"
+            :aria-selected="sidebarTab === 'active'"
+            @click="switchSidebarTab('active')"
+          >
+            最近会话
+            <span class="session-count">{{ sessions.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="session-tab"
+            :class="{ 'is-active': sidebarTab === 'archived' }"
+            role="tab"
+            :aria-selected="sidebarTab === 'archived'"
+            @click="switchSidebarTab('archived')"
+          >
+            已归档
+            <span v-if="archivedLoaded" class="session-count">{{ archivedTotal }}</span>
+          </button>
         </div>
 
-        <div class="session-list" role="list">
+        <div v-if="sidebarTab === 'active'" class="session-list" role="list">
           <div v-if="sessionsLoading" class="sidebar-state">正在加载会话…</div>
           <div v-else-if="!sessions.length" class="sidebar-empty">
             还没有会话
@@ -208,6 +228,44 @@
                   <path d="M3 7l2-3h14l2 3" />
                   <path d="M9 11h6" />
                 </svg>
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <div v-else class="session-list" role="list">
+          <div v-if="archivedLoading" class="sidebar-state">正在加载已归档会话…</div>
+          <div v-else-if="!archivedSessions.length" class="sidebar-empty">
+            暂无已归档会话
+            <span>归档后的会话会出现在这里，可查看或恢复。</span>
+          </div>
+          <template v-else>
+            <div
+              v-for="session in archivedSessions"
+              :key="session.id"
+              class="session-item session-item--archived"
+              :class="{ 'is-active': session.id === activeSessionId }"
+              role="listitem"
+            >
+              <button
+                type="button"
+                class="session-main"
+                :disabled="busy"
+                :title="session.title || '新会话'"
+                @click="selectSession(session.id)"
+              >
+                <span class="session-title">{{ session.title || '新会话' }}</span>
+                <span class="session-meta">已归档 · {{ formatCompactTime(session.updated_at) }}</span>
+              </button>
+              <button
+                type="button"
+                class="session-restore"
+                :title="`恢复会话 ${session.title || '新会话'}`"
+                :aria-label="`恢复会话 ${session.title || '新会话'}`"
+                :disabled="Boolean(restoringSessionId)"
+                @click="restoreSession(session)"
+              >
+                {{ restoringSessionId === session.id ? '…' : '恢复' }}
               </button>
             </div>
           </template>
@@ -307,17 +365,21 @@
           <div v-else class="empty-chat">
             <div class="empty-orbit" aria-hidden="true"><span></span></div>
             <p class="empty-kicker">ONLINE · KNOWLEDGE READY</p>
-            <h2>今天想查点什么？</h2>
+            <h2>{{ isArchivedSession ? '该归档会话暂无消息' : '今天想查点什么？' }}</h2>
             <p class="empty-lead">
-              向知识库提问，回答会附带检索到的资料和来源。也可以从下面的推荐问题开始。
+              {{
+                isArchivedSession
+                  ? '你可以在左侧“已归档”列表中恢复该会话后继续使用。'
+                  : '向知识库提问，回答会附带检索到的资料和来源。也可以从下面的推荐问题开始。'
+              }}
             </p>
-            <div class="prompt-list">
+            <div v-if="!isArchivedSession" class="prompt-list">
               <button
                 v-for="(prompt, index) in samplePrompts"
                 :key="prompt"
                 type="button"
                 class="prompt-card"
-                :disabled="busy"
+                :disabled="busy || isArchivedSession"
                 @click="sendSample(prompt)"
               >
                 <span class="prompt-number">0{{ index + 1 }}</span>
@@ -339,8 +401,22 @@
           </div>
         </section>
 
-        <footer class="composer-area">
-          <form class="composer" @submit.prevent="submitMessage">
+        <footer class="composer-area" :class="{ 'composer-area--archived': isArchivedSession }">
+          <div v-if="isArchivedSession" class="archived-notice">
+            <div class="archived-notice-copy">
+              <strong>已归档会话</strong>
+              <span>当前为只读查看，恢复后才能继续提问。</span>
+            </div>
+            <button
+              type="button"
+              class="archived-restore-button"
+              :disabled="Boolean(restoringSessionId)"
+              @click="restoreSession(activeSession)"
+            >
+              {{ restoringSessionId === activeSessionId ? '恢复中…' : '恢复会话' }}
+            </button>
+          </div>
+          <form v-else class="composer" @submit.prevent="submitMessage">
             <div class="composer-top">
               <label class="agent-toggle" :class="{ 'is-on': agentMode, 'is-disabled': streaming }">
                 <input
@@ -428,7 +504,7 @@
       >
         <h2 id="archive-dialog-title">归档会话</h2>
         <p>
-          确定归档会话“{{ archiveTarget.title || '新会话' }}”吗？归档后将不再出现在会话列表中。
+          确定归档会话“{{ archiveTarget.title || '新会话' }}”吗？归档后会从“最近会话”移入“已归档”，可随时查看或恢复。
         </p>
         <div class="archive-dialog-actions">
           <button
@@ -475,8 +551,14 @@ const streaming = ref(false)
 const agentMode = ref(false)
 const agentRunning = ref(false)
 const sidebarOpen = ref(false)
+const sidebarTab = ref('active')
 const archiveTarget = ref(null)
 const archivingSessionId = ref(null)
+const restoringSessionId = ref(null)
+const archivedSessions = ref([])
+const archivedLoading = ref(false)
+const archivedLoaded = ref(false)
+const archivedTotal = ref(0)
 const errorMessage = ref('')
 const messageScroller = ref(null)
 const textareaRef = ref(null)
@@ -487,6 +569,7 @@ const isMobile = ref(
 let abortController = null
 let mobileMediaQuery = null
 let sessionsRequestSeq = 0
+let archivedRequestSeq = 0
 
 const samplePrompts = [
   '最近人工智能行业有哪些重要融资事件？',
@@ -500,16 +583,28 @@ const busy = computed(
 )
 
 const canSend = computed(
-  () => !busy.value && draft.value.trim().length > 0 && draft.value.length <= 4000,
+  () =>
+    !busy.value &&
+    !isArchivedSession.value &&
+    draft.value.trim().length > 0 &&
+    draft.value.length <= 4000,
 )
 
 const activeSession = computed(
-  () => sessions.value.find((session) => session.id === activeSessionId.value) || null,
+  () =>
+    sessions.value.find((session) => session.id === activeSessionId.value) ||
+    archivedSessions.value.find((session) => session.id === activeSessionId.value) ||
+    null,
 )
+
+const isArchivedSession = computed(() => activeSession.value?.status === 'ARCHIVED')
 
 const pageTitle = computed(() => activeSession.value?.title || '新的对话')
 
 const headerSubtitle = computed(() => {
+  if (isArchivedSession.value) {
+    return `已归档 · 更新于 ${formatDateTime(activeSession.value?.updated_at)}`
+  }
   if (agentMode.value) {
     return '智能体模式：自动路由并调用工具，写操作会先确认'
   }
@@ -534,6 +629,7 @@ const latestPendingKey = computed(() => {
 const statusLabel = computed(() => {
   if (streaming.value) return '生成中'
   if (messagesLoading.value || sessionsLoading.value) return '读取中'
+  if (isArchivedSession.value) return '已归档'
   return '就绪'
 })
 
@@ -607,7 +703,11 @@ function normalizeMessage(message) {
 }
 
 function isConfirmable(message) {
-  return !busy.value && latestPendingKey.value === message._key
+  return (
+    !busy.value &&
+    !isArchivedSession.value &&
+    latestPendingKey.value === message._key
+  )
 }
 
 function sendAgentConfirm(decision) {
@@ -690,13 +790,43 @@ async function loadMessages(conversationId) {
   }
 }
 
+async function loadArchivedSessions() {
+  const seq = ++archivedRequestSeq
+  archivedLoading.value = true
+  try {
+    const data = await sessionsApi.list({
+      page: 1,
+      pageSize: 100,
+      status: 'ARCHIVED',
+    })
+    if (seq !== archivedRequestSeq) return
+    archivedSessions.value = data?.items || []
+    archivedTotal.value = Number.isFinite(Number(data?.total))
+      ? Number(data.total)
+      : archivedSessions.value.length
+    archivedLoaded.value = true
+  } catch (error) {
+    if (handleAuthError(error)) return
+    errorMessage.value = error?.message || '加载已归档会话失败，请稍后重试。'
+  } finally {
+    if (seq === archivedRequestSeq) archivedLoading.value = false
+  }
+}
+
+function switchSidebarTab(tab) {
+  sidebarTab.value = tab
+  if (tab === 'archived' && !archivedLoaded.value && !archivedLoading.value) {
+    loadArchivedSessions()
+  }
+}
+
 async function selectSession(conversationId, { force = false } = {}) {
   if (!force && busy.value) return
   activeSessionId.value = conversationId
   sidebarOpen.value = false
   errorMessage.value = ''
   await loadMessages(conversationId)
-  focusComposer()
+  if (!isArchivedSession.value) focusComposer()
 }
 
 function createSession() {
@@ -705,6 +835,7 @@ function createSession() {
   messages.value = []
   draft.value = ''
   errorMessage.value = ''
+  sidebarTab.value = 'active'
   sidebarOpen.value = false
   nextTick(() => {
     resizeTextarea()
@@ -729,10 +860,17 @@ async function confirmArchive() {
   archivingSessionId.value = session.id
   errorMessage.value = ''
   try {
-    await sessionsApi.archive(session.id)
+    const archived = await sessionsApi.archive(session.id)
     // 使归档前发出的会话列表请求失效，防止旧响应把已归档会话重新放回列表。
     sessionsRequestSeq += 1
     sessions.value = sessions.value.filter((item) => item.id !== session.id)
+    if (archivedLoaded.value) {
+      archivedSessions.value = [
+        { ...session, ...(archived || {}), status: 'ARCHIVED' },
+        ...archivedSessions.value.filter((item) => item.id !== session.id),
+      ]
+      archivedTotal.value = Math.max(archivedTotal.value + 1, archivedSessions.value.length)
+    }
     if (activeSessionId.value === session.id) {
       activeSessionId.value = null
       messages.value = []
@@ -746,6 +884,34 @@ async function confirmArchive() {
     archiveTarget.value = null
   } finally {
     archivingSessionId.value = null
+  }
+}
+
+async function restoreSession(session) {
+  if (!session || restoringSessionId.value !== null) return
+  restoringSessionId.value = session.id
+  errorMessage.value = ''
+  try {
+    const restored = await sessionsApi.restore(session.id)
+    archivedRequestSeq += 1
+    archivedSessions.value = archivedSessions.value.filter((item) => item.id !== session.id)
+    archivedTotal.value = Math.max(archivedSessions.value.length, archivedTotal.value - 1)
+    sessionsRequestSeq += 1
+    sessions.value = [
+      { ...session, ...(restored || {}), status: 'ACTIVE' },
+      ...sessions.value.filter((item) => item.id !== session.id),
+    ]
+    sidebarTab.value = 'active'
+    if (activeSessionId.value === session.id) {
+      nextTick(() => focusComposer())
+    }
+    // 后台同步会话排序；即使失败，本地已恢复会话仍可继续使用。
+    refreshSessionsSilently()
+  } catch (error) {
+    if (handleAuthError(error)) return
+    errorMessage.value = error?.message || '恢复会话失败，请稍后重试。'
+  } finally {
+    restoringSessionId.value = null
   }
 }
 
@@ -777,6 +943,7 @@ function sendSample(prompt) {
 }
 
 function sendQuestion(rawText, { forceAgent = false } = {}) {
+  if (isArchivedSession.value) return
   if (agentMode.value || forceAgent) {
     sendAgentQuestion(rawText)
     return
@@ -1030,6 +1197,7 @@ onMounted(async () => {
   mobileMediaQuery.addEventListener('change', handleViewportChange)
   window.addEventListener('keydown', handleEscape)
   await loadSessions(true)
+  void loadArchivedSessions()
 })
 
 onBeforeUnmount(() => {
@@ -1275,6 +1443,47 @@ onBeforeUnmount(() => {
   margin: 24px 6px 8px;
 }
 
+.session-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 20px 2px 8px;
+  padding: 3px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.session-tab {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 11px;
+  font-weight: 600;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.session-tab:hover {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.session-tab.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.session-tab .session-count {
+  color: inherit;
+  opacity: 0.65;
+}
+
 .sidebar-label {
   margin: 0;
   color: rgba(255, 255, 255, 0.45);
@@ -1389,6 +1598,37 @@ onBeforeUnmount(() => {
 .session-archive svg {
   width: 15px;
   height: 15px;
+}
+
+.session-item--archived .session-title {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.session-restore {
+  flex: none;
+  margin-right: 5px;
+  padding: 5px 8px;
+  border: 1px solid rgba(142, 168, 255, 0.3);
+  border-radius: 8px;
+  background: rgba(142, 168, 255, 0.08);
+  color: #b8c8ff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.session-restore:hover:not(:disabled) {
+  background: rgba(142, 168, 255, 0.18);
+  color: #fff;
+}
+
+.session-restore:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .sidebar-state,
@@ -1766,6 +2006,67 @@ onBeforeUnmount(() => {
   padding: 13px clamp(18px, 4vw, 44px) 17px;
   border-top: 1px solid rgba(228, 233, 245, 0.75);
   background: #fff;
+}
+
+.composer-area--archived {
+  background: #f8faff;
+}
+
+.archived-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 12px 14px 12px 16px;
+  border: 1px solid #dbe4f5;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(20, 33, 61, 0.05);
+}
+
+.archived-notice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.archived-notice-copy strong {
+  color: #263553;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.archived-notice-copy span {
+  color: #71809b;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.archived-restore-button {
+  flex: none;
+  padding: 9px 16px;
+  border: none;
+  border-radius: 10px;
+  background: #3d63f1;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(61, 99, 241, 0.2);
+  transition:
+    background-color 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.archived-restore-button:hover:not(:disabled) {
+  background: #3154d8;
+}
+
+.archived-restore-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .composer {

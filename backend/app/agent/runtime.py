@@ -32,6 +32,7 @@ from app.db.models import AgentRun, Conversation, Message, User
 from app.services.llm_gateway import LLMGateway, LLMServiceError
 from app.services.schedule import extract_schedule_from_text
 from app.services.token_ledger import (
+    calculate_token_cost,
     llm_call_reserve_tokens,
     release_hold,
     reserve_tokens,
@@ -517,7 +518,7 @@ def _complete_chat_tracked(
     """调用一次非流式 LLM，并完成 Token 预扣、结算与用量累计。"""
     hold = reserve_tokens(
         user_id,
-        llm_call_reserve_tokens(),
+        llm_call_reserve_tokens(llm.provider, llm.model),
         biz_type="AGENT",
         biz_id=biz_id,
         idempotency_key=f"agent:{user_id}:{secrets.token_hex(8)}",
@@ -527,11 +528,13 @@ def _complete_chat_tracked(
     except Exception:
         release_hold(hold["id"])
         raise
-    settle_hold(
-        hold["id"],
-        int(completion.prompt_tokens or 0)
-        + int(completion.completion_tokens or 0),
+    billing = calculate_token_cost(
+        int(completion.prompt_tokens or 0),
+        int(completion.completion_tokens or 0),
+        provider=llm.provider,
+        model=llm.model,
     )
+    settle_hold(hold["id"], billing["cost"], note=billing["summary"])
     usage = state.setdefault("usage", {"prompt_tokens": 0, "completion_tokens": 0})
     usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(
         completion.prompt_tokens or 0

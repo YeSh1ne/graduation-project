@@ -297,5 +297,19 @@
 
 - 背景：模型网关此前只支持本地 Ollama，外部模型配置未接入；错误码 42901 限流只有约定未实现。
 - 实现：`LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，外部 `/chat/completions` 非流式与 SSE 流式均接入，支持 Bearer API Key、超时、错误映射、`stream_options.include_usage` 和 usage 缺失时字符估算，调用方与 Token 账本不变。`core/rate_limit.py` 为进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`，且在检索/扣费前拦截。
-- 边界：未用真实外部 API Key 做在线联调；限流为单进程内存版，重启清零、多实例不共享；模型差异化计价与 Redis Lua/MySQL 尚未实现。
+- 边界：未用真实外部 API Key 做在线联调；限流为单进程内存版，重启清零、多实例不共享；模型差异化计价与 Redis Lua/MySQL 尚未实现（模型差异化计价已于 2026-12-25 实现，见下节）。
 - 验证：新增 `test_llm_gateway.py` 7 项与 `test_rate_limit.py` 3 项，后端全量 `210 passed in 48.21s`，`compileall` 通过。
+
+### 2026-12-24　归档会话查看/恢复
+
+- 背景：归档会话只能通过接口读取，前端没有查看或恢复入口。
+- 实现：`GET /sessions?status=ACTIVE|ARCHIVED` 精确筛选；新增 `POST /sessions/{id}/restore`（幂等、仅本人、不修改 `updated_at`）。聊天页侧栏增加“最近会话/已归档”Tab，已归档会话可只读查看历史消息并一键恢复；归档查看时隐藏输入区、禁用推荐问题与待确认卡片，恢复后回到最近列表并可继续对话。
+- 边界：归档列表最多加载前 100 条，暂无分页加载更多/搜索；无永久删除入口；未做真实浏览器点击复测。
+- 验证：扩展 `test_auth_sessions.py` 会话流用例覆盖归档筛选、归档消息可读、越权恢复 404、恢复幂等与恢复后列表状态；后端全量 `210 passed in 47.54s`，`compileall` 与前端 `npm run build` 通过。
+
+### 2026-12-25　模型差异化计价与模型配置管理
+
+- 背景：本地 Ollama 与外部模型此前统一按总 Token 1:1 扣额度，无法区分模型成本，也没有管理员维护入口。
+- 实现：新增 `model_configs` 表（`provider+model_name` 唯一，输入/输出倍率 `Numeric(10,4)` 范围 0～1000，启用状态与备注），`services/model_configs.py` 负责配置 CRUD、当前模型解析、计价计算与默认 1:1 回退；管理员接口 `GET/POST /api/v1/admin/models`、`PUT/DELETE /api/v1/admin/models/{model_id}`；聊天 SSE、工作流 LLM 节点、Agent 工具循环与自动路由统一按当前 `LLMGateway.provider/model` 倍率预扣与结算，SETTLE 流水备注记录计价公式，`TokenHold.actual_tokens` 记录折算后实际额度消耗；前端账户页 ADMIN 区块新增“模型计费配置”面板。
+- 边界：模型提供方/模型名仍由环境变量与 `LLM_PROVIDER` 决定，配置表只控制计价与启停，不保存 API Key、不自动切换默认模型；未配置或停用回退 1:1。预扣上限仍依赖 `LLM_NUM_CTX + LLM_MAX_TOKENS`，真实外部长上下文可能触发结算补扣（受可用余额限制）；未用真实外部 API Key 联调，未做浏览器点击复测；Redis Lua 预扣/共享限流与 MySQL 迁移仍未实现。
+- 验证：新增 `test_model_pricing.py` 4 项（管理员配置接口与当前模型解析、预扣与倍率计算、聊天 SSE 倍率结算、工作流与 Agent 倍率扣费）；后端全量 `214 passed in 52.53s`，`compileall` 与前端 `npm run build` 通过；测试副作用已恢复，开发库已创建 `model_configs` 表。

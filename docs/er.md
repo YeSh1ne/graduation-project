@@ -3,7 +3,7 @@
 > 版本：v1.5　日期：2026-12-23  
 > 数据库：MySQL 8，字符集 `utf8mb4`，排序规则 `utf8mb4_0900_ai_ci`  
 > 对应模块：用户与会话、Token 账本、文档与知识库、Skill/工作流、商业订阅与第三方投递、Agent 运行记录  
-> 实现边界：`token_accounts`、`token_ledger`、`token_holds`（2026-12-22）、`skill_role_policies`（2026-12-23 动态 Skill 权限策略）、`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 的 `create_all` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
+> 实现边界：`token_accounts`、`token_ledger`、`token_holds`（2026-12-22）、`model_configs`（2026-12-25 模型计费倍率配置）、`skill_role_policies`（2026-12-23 动态 Skill 权限策略）、`subscriptions`、`subscription_runs`、`deliveries`、`agent_runs` 已在开发环境 SQLite 中实现，启动时由 `init_db()` 的 `create_all` 幂等创建并由 `ensure_runtime_schema` 补齐 `active_key`、`request_key` 与唯一索引；MySQL 部署与新机器迁移尚未验收。原 `cs_orders`、`tickets` 移出核心范围
 
 ## 1. 设计原则
 
@@ -277,7 +277,8 @@ erDiagram
 | `api_keys` | 外部 MCP / API 调用凭证 | `key_hash` 唯一；只存哈希；支持过期与禁用 |
 | `token_accounts` | 每个用户的 Token 余额 | `user_id` 唯一；`balance >= 0` 且 `frozen >= 0`；已实现 |
 | `token_ledger` | Token 变动流水 | `idempotency_key` 唯一；记录每次可用余额变动后的 `balance_after`；流水 `delta` 合计等于 `token_accounts.balance`；已实现 |
-| `token_holds` | 一次 LLM 调用的预扣记录 | `idempotency_key` 唯一；状态 `HELD → SETTLED / REFUNDED`；`HELD` 预扣 `amount` 合计等于 `token_accounts.frozen`；已实现 |
+| `token_holds` | 一次 LLM 调用的预扣记录 | `idempotency_key` 唯一；状态 `HELD → SETTLED / REFUNDED`；`HELD` 预扣 `amount` 合计等于 `token_accounts.frozen`；`actual_tokens` 为经模型倍率折算后的实际额度消耗；已实现 |
+| `model_configs` | 模型计费倍率配置 | `(provider, model_name)` 唯一（`uq_model_configs_provider_model`）；`input_multiplier` / `output_multiplier` 为 `Numeric(10,4)`（0～1000），未配置/停用回退 1:1；不保存 API Key；已实现 |
 | `conversations` | 用户会话 | 按用户和创建时间索引 |
 | `messages` | 对话消息 | 按会话和创建时间索引；保存引用与 token 消耗 |
 | `documents` | 文档元数据与正文 | `content_hash` 唯一，用于去重 |

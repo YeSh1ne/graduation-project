@@ -1,8 +1,8 @@
 # 项目交接文档
 
 > 项目：商业资讯与客户服务的 Agent 系统  
-> 更新日期：2026-12-24  
-> 本次主题：**外部 OpenAI 兼容 LLM 接入 + API 级限流（`LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，外部 `/chat/completions` 非流式与 SSE 流式接入 Token 账本；新增进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅超限返回 429/42901 + `Retry-After`，第 31 节）**；保留 2026-12-24 的 Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
+> 更新日期：2026-12-25  
+> 本次主题：**模型差异化计价与模型配置管理（`model_configs` 表、`/api/v1/admin/models` CRUD、输入/输出 Token 倍率、聊天/工作流/Agent 统一按模型计费，账户页新增管理员“模型计费配置”面板，第 33 节）**；保留 2026-12-24 的归档会话查看/恢复（第 32 节）、外部 OpenAI 兼容 LLM 网关与 API 级限流（第 31 节）、Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径  
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
@@ -41,7 +41,13 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-24 外部 OpenAI 兼容 LLM 接入与 API 级限流（第 31 节）：`LLMGateway` 增加 `provider` 路由（`LLM_PROVIDER=auto`：外部 URL+模型均配置时走 `external`，否则 `ollama`；支持显式 `ollama`/`external`），实现外部 `/chat/completions` 非流式与 SSE 流式解析（Bearer Key、timeout、`stream_options.include_usage`；usage 缺失时按字符保守估算；错误含 HTTP 状态码），流式/非流式 usage 继续由聊天、工作流、Agent 原 Token 账本结算；新增 `backend/app/core/rate_limit.py` 进程内滑动窗口限流，`/chat/stream`、`/workflows/{id}/run`、`/agent/run`、`/subscriptions/{id}/run` 共用用户级 `llm` 桶，默认 60 次/60 秒，超限抛 HTTP 429 / code 42901 并带 `Retry-After`。新增 `tests/test_llm_gateway.py` 7 项与 `tests/test_rate_limit.py` 3 项，后端全量 **`210 passed in 48.21s`**，`compileall` 通过；未用真实外部 API Key 联调，Redis Lua 预扣/多实例共享限流与 MySQL 迁移仍待后续。
 
+2026-12-24 归档会话查看/恢复（第 32 节）：后端 `GET /api/v1/sessions` 新增 `status=ACTIVE|ARCHIVED` 精确筛选（保留 `include_archived` 兼容语义），新增 `POST /api/v1/sessions/{conversation_id}/restore` 将本人归档会话恢复为 `ACTIVE`（幂等、越权 404、`updated_at` 不变），归档状态仍可读取详情/消息但不能续聊。前端聊天页侧栏改为“最近会话 / 已归档”双 Tab，已归档列表懒加载并分页展示（最多 100 条），可只读查看历史消息并恢复；查看归档会话时隐藏输入区、展示只读提示与“恢复会话”按钮，待确认卡片不再可点；恢复后移回最近列表并同步排序。会话接口专项测试扩展覆盖归档筛选、归档消息可读、越权恢复 404、恢复幂等与恢复后列表状态；后端全量 **`210 passed in 47.54s`**，`compileall` 与前端 `npm run build` 通过；未做真实浏览器点击复测。
+
+2026-12-25 模型差异化计价与模型配置管理（第 33 节）：新增 `model_configs` 表与 `backend/app/services/model_configs.py`，按 `(provider, model_name)` 配置输入/输出 Token 倍率（Decimal 4 位小数，0～1000），支持启用/停用与增删改查；未配置、已停用或旧库查表失败时回退默认 1:1，保持历史账本口径不变。预扣改为按 `llm_num_ctx × 输入倍率 + llm_max_tokens × 输出倍率` 向上取整；聊天 SSE、工作流 LLM 节点、Agent 工具循环及自动路由统一按 `prompt_tokens × 输入倍率 + completion_tokens × 输出倍率` 向上取整结算，并把模型名与计价公式写入 SETTLE 流水备注；`TokenHold.actual_tokens` 记录折算后的实际额度消耗。新增管理员接口 `GET/POST /api/v1/admin/models`、`PUT/DELETE /api/v1/admin/models/{model_id}` 与账户页“模型计费配置”面板（展示当前生效模型、增删改倍率/启用状态，API Key 仍只放 `.env`）；新增 `tests/test_model_pricing.py` 4 项，后端全量 **`214 passed in 52.53s`**，`compileall` 与前端 `npm run build` 通过；开发库已创建 `model_configs` 表。未用真实外部 API Key 联调。
+
 最近实际验证结果（按时间顺序）：
+- 2026-12-25 模型差异化计价与模型配置管理后复测：后端全量 `pytest -q` 为 **`214 passed in 52.53s`**（新增 `test_model_pricing.py` 4 项：管理员配置接口与当前模型解析、预扣与倍率计算、聊天 SSE 按倍率预扣/结算、工作流 LLM 节点与 Agent 工具循环按倍率扣费）；`compileall -q app` 通过；前端 `npm run build` 通过（`AccountView` 新增模型计费配置面板）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复；开发库已初始化 `model_configs` 表。未做真实外部模型在线计费联调与浏览器点击复测。
+- 2026-12-24 归档会话查看/恢复后复测：后端全量 `pytest -q` 为 **`210 passed in 47.54s`**（扩展 `test_auth_sessions.py` 会话流用例，未新增用例数）；`compileall -q app` 通过；前端 `npm run build` 通过（`ChatView` 重新构建）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器点击复测。
 - 2026-12-24 外部 LLM 网关与 API 限流后复测：`pytest -q` 为 **`210 passed in 48.21s`**（新增 `test_llm_gateway.py` 7 项、`test_rate_limit.py` 3 项）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未使用真实外部模型 API Key 做在线联调。
 - 2026-12-24 Agent 动态 Skill 自动路由后复测：`pytest -q` 为 **`200 passed in 49.75s`**（`test_dynamic_skill.py` 由 5 项增至 7 项，新增未点名自动路由与非法选择回退 NEWS 用例）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实 Ollama 路由与浏览器复测。
 - 2026-12-24 会话归档交互修复后复测：前端 `npm run build` 通过（`ChatView` 重新构建）；后端无改动，沿用 198 项测试口径。未做真实浏览器连续归档点击复测。
@@ -80,10 +86,10 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 通用搜索 | 已缩减为纯爬虫 | 只保留百度/360 搜索引擎爬虫，百度优先、360 兜底；无搜索 API 或元搜索提供方 |
 | 网页抓取 | 已完成第一版 | 普通 HTTP、公开地址检查、robots、正文抽取、原始快照；可回退无头浏览器与达标搜索摘要 |
 | 电商平台适配 | 已完成公开搜索版 | 京东、淘宝/天猫、拼多多选择与商品 URL 过滤；不等于官方实时商品数据接口 |
-| 认证与会话 | 已完成第一版 | JWT 注册、登录、me；会话列表、新建、详情、重命名、归档、消息分页；按用户隔离；注册时同事务创建 Token 账户并发放初始额度（`INITIAL_TOKEN_GRANT` 默认 100000） |
-| 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，最近 6 条基础历史进入模型，检索与工具摘要写入消息 `tool_calls`；进入检索/创建消息前预扣 Token，余额不足返回 429/42902 且不落消息；正常结束按实际 usage 结算，失败/取消无 usage 时回滚预扣（第 27 节） |
+| 认证与会话 | 已完成第一版并支持归档查看/恢复（2026-12-24） | JWT 注册、登录、me；会话列表（默认 `ACTIVE`，支持 `include_archived=true` 与 `status=ACTIVE|ARCHIVED` 筛选）、新建、详情、重命名、归档、恢复（`POST /sessions/{id}/restore`，幂等、`updated_at` 不变）、消息分页；按用户隔离；归档会话可只读查看但不能继续对话；注册时同事务创建 Token 账户并发放初始额度（`INITIAL_TOKEN_GRANT` 默认 100000）；前端聊天页侧栏提供“最近会话/已归档”Tab、归档只读提示与恢复按钮 |
+| 对话 | 最小链路已完成 | `/api/v1/chat/stream` 流式输出，最近 6 条基础历史进入模型，检索与工具摘要写入消息 `tool_calls`；进入检索/创建消息前按当前模型倍率预扣 Token，余额不足返回 429/42902 且不落消息；正常结束按实际 prompt/completion usage 与模型倍率结算，失败/取消无 usage 时回滚预扣（第 27、33 节） |
 | MCP | 最小版本已完成 | 同进程 `/mcp`；API Key、限流、审计；`skill_list`、`skill_invoke` 动态 Skill 入口；`skill_list` 只返回 `data_scope != "self"` 且 `SERVICE` 有权限的 Skill（当前 `news_search`、`subscription_search`），不暴露订阅管理与消息推送 |
-| 前端 | 登录、聊天、订阅与账户页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；新增 `/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水与对账面板；生产构建通过 |
+| 前端 | 登录、聊天、订阅、账户与 Skill 管理页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；`/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水、对账与“模型计费配置”面板（当前生效模型、增删改输入/输出倍率与启停）；`/skills`“Skill 管理”页仅 ADMIN 可见；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成（2026-12-23 动态接入与数据库化角色权限） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；**动态接入**：ADMIN 可上传 ZIP 在线安装/升级/卸载，源码级热加载适配器即时生效，ZIP 校验路径穿越/加密/类型/体积/数量；`skill_role_policies` 支持动态覆盖 USER/SERVICE 权限并立即驱动调用、Agent 与 MCP。详见第 21、22、28 节 |
 | 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
@@ -97,9 +103,9 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 第三方消息推送 | 飞书适配器已实现（离线验证；用户口头确认真实验收） | 飞书自定义机器人 Webhook、纯文本、签名校验、Fernet 加密与掩码、投递失败重试、`claim_delivery` CAS、测试消息固定模板 + 60 秒冷却；库内存在 1 条 2026-12-19 19:13 CST 手动投递 `SUCCEEDED` 记录（`attempt_count=3`、`response_summary=success`、目标掩码 `****oken`）；脱敏证据待归档；钉钉/企业微信未实现 |
 | 传统售后客服 | 移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
-| 额度与 Redis | Token 账本与 API 级内存限流已实现；Redis 预扣/多实例限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds` 三张表与 `services/token_ledger.py`：条件 UPDATE 原子预扣、按实际 usage 结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣 `llm_num_ctx + llm_max_tokens`；已接入聊天 SSE、工作流 LLM 节点与 Agent 工具循环；新增 `/account/balance` 等 6 个接口与前端账户页。2026-12-24 新增 `app/core/rate_limit.py` 进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`（第 31 节）。Redis Lua 预扣、多实例共享限流与 MySQL 迁移压测仍待做 |
-| 模型网关 | 已支持本地 Ollama 与外部 OpenAI 兼容模型切换（2026-12-24，离线验证） | `LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，`auto` 仅在配置 `EXTERNAL_LLM_BASE_URL` 与 `EXTERNAL_LLM_MODEL` 时启用外部模型；外部 `/chat/completions` 支持非流式与 SSE 流式、Bearer API Key、`stream_options.include_usage`、超时与错误映射，usage 缺失时按字符估算；流式/非流式 usage 继续走 Token 账本结算。未做真实外部 API 联调，模型差异化计价尚未实现（仍按 total tokens 1:1 扣额度） |
-| 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账；新增 `/skills`“Skill 管理”页（仅 ADMIN 可见入口）：上传 ZIP 安装/升级、包列表、启停、卸载、USER/SERVICE 权限勾选保存；工作流管理与评测管理页尚未实现 |
+| 额度与 Redis | Token 账本、模型差异化计价与 API 级内存限流已实现；Redis 预扣/多实例限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds`、`model_configs` 四张表与 `services/token_ledger.py`、`services/model_configs.py`：条件 UPDATE 原子预扣、按实际 usage 与模型倍率结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣按当前模型倍率加权 `llm_num_ctx + llm_max_tokens` 向上取整，未配置模型回退 1:1；已接入聊天 SSE、工作流 LLM 节点、Agent 工具循环与自动路由；新增 `/account/balance` 等 6 个接口、ADMIN `/admin/models` 4 个配置接口与前端账户页。2026-12-24 新增 `app/core/rate_limit.py` 进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`（第 31 节）。Redis Lua 预扣、多实例共享限流与 MySQL 迁移压测仍待做 |
+| 模型网关 | 已支持本地 Ollama 与外部 OpenAI 兼容模型切换及模型差异化计价（2026-12-24/25，离线验证） | `LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，`auto` 仅在配置 `EXTERNAL_LLM_BASE_URL` 与 `EXTERNAL_LLM_MODEL` 时启用外部模型；外部 `/chat/completions` 支持非流式与 SSE 流式、Bearer API Key、`stream_options.include_usage`、超时与错误映射，usage 缺失时按字符估算；流式/非流式 usage 走 Token 账本并按当前模型输入/输出倍率结算。`model_configs` 可按 `(provider, model_name)` 配置输入/输出倍率并启停；未配置/停用回退 1:1。当前模型提供方与模型名仍由 `LLM_PROVIDER`/外部配置/`OLLAMA_MODEL` 决定，配置表只控制计价与启停，不保存 API Key，也不自动切换运行时默认模型。未做真实外部 API 联调 |
+| 管理后台 | 管理后台最小功能已实现 | 前端账户页内置 ADMIN 面板：模拟充值、账户列表、用户流水、单用户对账、模型计费配置（当前生效模型提示、配置列表、新增/编辑/删除、启用状态）；`/skills`“Skill 管理”页（仅 ADMIN 可见入口）：上传 ZIP 安装/升级、包列表、启停、卸载、USER/SERVICE 权限勾选保存；工作流管理与评测管理页尚未实现 |
 | 正式评测 | 尚未开始建集 | 需要 150～200 题及 E1～E6 实验记录；当前示例数据只是离线 fixture |
 | 最终部署 | 未完成新机器验收 | 当前开发环境不依赖 MySQL/Redis/Docker；最终仍需按范围文档验证 |
 
@@ -1707,7 +1713,7 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
   - 请求体：`model/messages/stream/temperature/max_tokens`，流式且 `external_llm_include_usage=true` 时附 `stream_options={"include_usage": true}`。
 - 非流式 `_complete_external`：`httpx.post`，HTTP >=400 抛 `LLMServiceError("外部模型 HTTP ...")`；解析 `choices[0].message.content`（兼容 content 为文本数组）与 `usage.prompt_tokens/completion_tokens`、`finish_reason`；响应缺少 usage 时按字符估算（ASCII 4 字符≈1 token，非 ASCII 1 字符≈1 token）；响应含 `error` 或缺 `choices` 抛 `LLMServiceError`。
 - 流式 `_stream_external`：`httpx.AsyncClient.stream("POST", ...)` 读取 SSE `data:` 行；忽略空行/注释/`event:`；`[DONE]` 或 `finish_reason` 视为完成标记，流提前结束抛 `LLMServiceError`；逐块产出 `LLMEvent(type="token")`，流末产出 `usage` 与 `done` 事件；`usage` 缺失同样按字符保守估算，避免外部调用结算为 0（估算仅保底，不等同服务商账单）。
-- 既有调用方无需改动：聊天 SSE（`chat.py`）、工作流 LLM 节点（`workflows/engine.py`）、Agent 循环与自动路由（`agent/runtime.py`）继续使用同一个 `LLMGateway` 与 Token 预扣/结算/回滚链路。模型差异化计价（按 prompt/completion 单价折算额度）尚未实现，当前仍按总 token 1:1 扣减额度。
+- 既有调用方无需改动：聊天 SSE（`chat.py`）、工作流 LLM 节点（`workflows/engine.py`）、Agent 循环与自动路由（`agent/runtime.py`）继续使用同一个 `LLMGateway` 与 Token 预扣/结算/回滚链路。模型差异化计价（按 prompt/completion 单价折算额度）当时尚未实现，当前仍按总 token 1:1 扣减额度（后于 2026-12-25 第 33 节实现）。
 
 ### 31.3 API 级限流（`backend/app/core/rate_limit.py`）
 
@@ -1722,3 +1728,89 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 新增 `backend/tests/test_rate_limit.py` 3 项：滑动窗口超限抛 429/42901 且带 `Retry-After`、关闭限流直接放行、真实接口 `/api/v1/agent/run` 第一次 200、第二次 429/42901（`limit=1`）。
 - 全量：`pytest -q` → **`210 passed in 48.21s`**（原 200 + 10）；`python -m compileall -q app` 通过；测试后已恢复 `data/logs/mcp_audit.jsonl`。
 - 未执行：真实外部 OpenAI 兼容服务联调（无 Key）、外部服务 SSE 真实断流/超时演练、分布式 Redis Lua 预扣与多实例限流、MySQL 8 迁移与 E4 并发压测。下一步可做模型差异化计价、Redis Lua 预扣/共享限流、管理员模型配置页或归档会话查看/恢复功能；评测集按用户要求待功能全部收尾后再做。
+
+## 32. 归档会话查看/恢复（2026-12-24）
+
+### 32.1 背景
+
+- 归档会话原本是软删除：`DELETE /api/v1/sessions/{id}` 把 `status` 置为 `ARCHIVED`，默认会话列表不再返回，归档会话仍可在数据库与消息接口读取，但没有前端入口查看或恢复。本轮补齐归档会话的查看、恢复闭环。
+
+### 32.2 后端实现（`backend/app/api/sessions.py`）
+
+- `GET /api/v1/sessions` 新增可选查询参数 `status=ACTIVE|ARCHIVED`：
+  - 传入 `status` 时按该状态精确过滤（优先于 `include_archived`）；
+  - 未传时保持原行为：默认只返回 `ACTIVE`，`include_archived=true` 返回全部状态；
+  - 排序、分页与 `total` 口径不变，均为当前用户数据。
+- 新增 `POST /api/v1/sessions/{conversation_id}/restore`：
+  - 校验会话归属（不存在或他人返回 `404 / 40401`）；
+  - 若状态不是 `ACTIVE` 则改为 `ACTIVE` 并提交；已是 `ACTIVE` 时直接返回（幂等）；
+  - 不改 `updated_at`，保留原会话更新时间；返回 `_conversation_dict`（`status=ACTIVE`）。
+- 归档会话仍可通过 `GET /sessions/{id}` 与 `GET /sessions/{id}/messages` 只读查看；归档状态下继续对话仍由聊天/工作流/Agent 接口返回 `409 / 40901` 拦截（本轮未改）。
+- `tests/test_auth_sessions.py::test_session_flow_and_ownership` 扩展断言：归档后消息接口仍 200、`status=ARCHIVED` 列表 total=1 且项状态为 ARCHIVED、`status=ACTIVE` total=0、非本人 restore 404/40401、本人 restore 首次与重复调用均 200/ACTIVE、恢复后 archived total=0 且 active total=1。
+
+### 32.3 前端实现（`frontend/src/views/ChatView.vue`、`frontend/src/api/sessions.js`）
+
+- `sessionsApi.list()` 支持可选 `status` 参数；新增 `sessionsApi.restore(conversationId)` 调用 `POST /sessions/{id}/restore`。
+- 侧栏把原“最近会话”标签替换为“最近会话 / 已归档”双 Tab：
+  - “最近会话”保持原 ACTIVE 列表与归档按钮；
+  - “已归档”懒加载 `GET /sessions?status=ARCHIVED&page=1&page_size=100`，展示归档时间与“恢复”按钮；页面加载后后台预取一次归档数量，加载中/空列表有占位提示；
+  - 归档成功若归档列表已加载，会同步插入归档列表并更新计数；`sessionsRequestSeq` / `archivedRequestSeq` 序号继续防止过期响应回写。
+- 查看归档会话：
+  - 点击归档列表项可加载并只读查看历史消息（`GET /messages`），`activeSession` 同时从最近列表与归档列表查找，标题与更新时间正常显示；
+  - 新增 `isArchivedSession` 计算属性：归档会话下隐藏输入区，底部显示“已归档会话 · 当前为只读查看”提示与“恢复会话”按钮；推荐问题与发送入口禁用，待确认卡片（`isConfirmable`）也不可点击；头部状态显示“已归档”；
+  - 空归档会话显示“该归档会话暂无消息”提示，不展示推荐问题。
+- 恢复会话：
+  - 侧栏列表项“恢复”与底部“恢复会话”按钮均调用 `restoreSession()`，请求期间 `restoringSessionId` 防重复点击；
+  - 成功后从归档列表移除并减少总数、把返回的 ACTIVE 会话插入最近列表顶部、切回“最近会话”Tab，并后台调用 `refreshSessionsSilently()` 同步排序；
+  - 若正在查看该归档会话，因当前会话已回到最近列表，`isArchivedSession` 立即变为 false，输入区恢复可用且自动聚焦输入框；恢复失败保留原状态并在页面顶部提示错误。
+- 归档确认弹窗文案同步改为“归档后会从‘最近会话’移入‘已归档’，可随时查看或恢复”。
+
+### 32.4 验证与边界
+
+- 后端全量：`pytest -q` → **`210 passed in 47.54s`**（扩展既有会话用例，未新增测试数量）；`python -m compileall -q app` 通过；测试后已恢复 `data/logs/mcp_audit.jsonl`。
+- 前端：`npm run build` 通过（`ChatView` 重新构建）。
+- 未执行：真实浏览器点击复测（切换已归档 Tab、查看归档消息、恢复后继续提问）。
+- 边界：归档列表前端最多取前 100 条，暂无分页加载更多/搜索；归档会话只读查看期间仍可新建会话；恢复不修改 `updated_at`，因此恢复后会话按原更新时间排序而不是固定置顶；无“永久删除会话”入口（仍为软删除恢复模型）。
+
+## 33. 模型差异化计价与模型配置管理（2026-12-25）
+
+### 33.1 背景
+
+- 此前本地 Ollama 与外部 OpenAI 兼容模型统一按 `prompt_tokens + completion_tokens` 1:1 扣额度，无法体现不同模型/服务商的成本差异；管理员也没有地方维护模型单价与启停状态。
+- 本轮目标：模型配置落库、仅管理员可管理；预扣与结算均按当前模型的输入/输出 Token 倍率折算；未配置的模型保持 1:1 历史口径；API Key 继续只放 `.env`，不入库、不回显。
+
+### 33.2 数据模型与服务（`backend/app/db/models.py`、`backend/app/services/model_configs.py`）
+
+- 新增表 `model_configs`：`provider`（仅 `ollama` / `external`，`external` 兼容输入 `openai` 等别名）、`model_name`、`display_name`、`input_multiplier` / `output_multiplier`（`Numeric(10,4)`，范围 `0～1000`，用 Decimal 计算）、`enabled`、`remark`、`created_at/updated_at`；`(provider, model_name)` 唯一约束 `uq_model_configs_provider_model`，重复返回 `409 / 40905`。
+- `services/model_configs.py`：
+  - `normalize_provider` / `normalize_model_name` / `normalize_multiplier` 统一校验，非法参数返回 `400 / 40001`；
+  - `get_active_model_info()` 读取 `LLMGateway()` 解析出的当前 `provider` 与 `model`（仍由 `LLM_PROVIDER`、`EXTERNAL_LLM_*`、`OLLAMA_MODEL` 决定，不因配置表改变运行时默认模型）；
+  - `resolve_model_pricing()` 按启用中的 `(provider, model)` 查询，未配置、停用或旧库尚未建表时回退默认 `1×输入 / 1×输出`；
+  - `calculate_token_cost(prompt_tokens, completion_tokens, provider=, model=)` 用 Decimal 计算 `prompt×输入倍率 + completion×输出倍率` 并向上取整，返回 `cost`、倍率、来源与计价说明 `provider/model 计价：p×in + c×out = cost`；
+  - `list/create/update/delete_model_config` 提供列表（含 `active` 当前生效模型与 `pricing_source`）、新增、更新、删除；不存在返回 `404 / 40411`。
+- 开发库 `data/agent.db` 已通过 `init_db()` 幂等建出 `model_configs` 表；旧库启动时由 `create_all` 自动补建。
+
+### 33.3 计费接入（`token_ledger.py`、`chat.py`、`workflows/engine.py`、`agent/runtime.py`）
+
+- `llm_call_reserve_tokens(provider=None, model=None)`：预扣从固定 `llm_num_ctx + llm_max_tokens` 改为 `ceil(llm_num_ctx × 输入倍率 + llm_max_tokens × 输出倍率)`，至少为 1；不传模型参数时解析当前生效模型与倍率。默认倍率下结果仍为 `5120`。
+- 结算：聊天 SSE 的 `_finalize_hold`、工作流 `llm` 节点、Agent `_complete_chat_tracked`（含自动路由与工具循环）均在调用前按当时 `LLMGateway.provider/model` 预扣；调用后统一调用 `calculate_token_cost()` 得到折算额度，再 `settle_hold(hold_id, cost, note=summary)`。`TokenHold.actual_tokens` 记录的是折算后的实际额度消耗（1:1 时等于原始总 Token），流水备注追加计价明细；`reconcile_account` 口径不变。
+- 失败/取消仍整笔 `release_hold`；实际消耗超过预扣时沿用既有逻辑按可用余额补扣且不透支。工作流运行前余额预检也改为按当前模型倍率计算 `required`。
+- 计费边界：预扣上限仍以配置的 `LLM_NUM_CTX + LLM_MAX_TOKENS` 为保守上限；外部模型实际 prompt 若超过 `LLM_NUM_CTX` 或倍率调整后重算，极端情况可能触发结算补扣（受可用余额限制），需要管理员按真实上下文设置 `LLM_NUM_CTX`。
+
+### 33.4 管理员接口与前端
+
+- `backend/app/api/account.py` 新增 4 个 ADMIN 接口：`GET /api/v1/admin/models`（配置列表 + `active` 当前模型/生效倍率/来源）、`POST /api/v1/admin/models`、`PUT /api/v1/admin/models/{model_id}`、`DELETE /api/v1/admin/models/{model_id}`；普通用户访问返回 `403 / 40301`。
+- `frontend/src/api/account.js` 新增 `adminModels` / `adminCreateModel` / `adminUpdateModel` / `adminDeleteModel`。
+- `frontend/src/views/AccountView.vue` 的 ADMIN 区块新增“模型计费配置”面板：顶部展示当前生效模型与倍率/来源标签；表单支持选择 `ollama`/`external`、填写模型名/显示名/输入倍率/输出倍率/备注/是否启用；列表支持编辑、删除（二次确认，删除后回退默认 1:1，历史流水保留）。普通用户仍只看到余额、冻结与流水。
+
+### 33.5 验证与边界
+
+- 新增 `backend/tests/test_model_pricing.py` 4 项：
+  1. 管理员模型配置 API 权限（普通用户 403）、新增/重复 409/负倍率 400、列表 `active` 配置生效与停用回落 1:1、更新与删除 404；
+  2. `llm_call_reserve_tokens` 与 `calculate_token_cost` 按倍率计费、未配置模型回退 1:1；
+  3. 聊天 SSE 在模拟外部模型下按 `40×2 + 25×3 = 155` 结算（预扣 11264、`actual_tokens=155`、流水含计价明细、对账通过）；
+  4. 工作流 `llm` 节点与 Agent `_call_llm_json` 分别按 `30×2 + 15×3 = 105` 扣费，校验余额、原始 usage 累计与对账。
+- 后端全量：`pytest -q` → **`214 passed in 52.53s`**；`python -m compileall -q app` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已通过 `git checkout --` 恢复。
+- 前端：`npm run build` 通过（`AccountView` 重新构建）。
+- 未执行：真实外部模型 API Key 联调与真实计费验收、真实浏览器点击模型配置面板；未做 MySQL 下 Decimal/唯一约束迁移压测。
+- 下一步功能队列：归档列表分页“加载更多”与关键词搜索 → 管理员工作流管理页 → Redis Lua 预扣/多实例共享限流与 MySQL 迁移验证（部署加固）→ 功能收尾后 P3 评测集；MCP 仍按用户要求后置。

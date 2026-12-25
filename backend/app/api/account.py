@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
@@ -10,9 +12,19 @@ from app.api.auth import get_current_user
 from app.api.skills import require_admin
 from app.core.responses import ok
 from app.db.models import User
-from app.services import token_ledger
+from app.services import model_configs, token_ledger
 
 router = APIRouter(prefix="/api/v1", tags=["account"])
+
+
+class ModelConfigRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=16)
+    model_name: str = Field(min_length=1, max_length=128)
+    display_name: str = Field(default="", max_length=128)
+    input_multiplier: Decimal = Field(ge=0, le=1000)
+    output_multiplier: Decimal = Field(ge=0, le=1000)
+    enabled: bool = True
+    remark: str = Field(default="", max_length=255)
 
 
 class RechargeRequest(BaseModel):
@@ -110,3 +122,62 @@ def admin_reconcile_account(
     admin: User = Depends(require_admin),
 ) -> JSONResponse:
     return ok(request, token_ledger.reconcile_account(user_id))
+
+
+@router.get("/admin/models", summary="管理员查看模型计费配置与当前生效模型")
+def admin_list_models(
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(request, model_configs.list_model_configs())
+
+
+@router.post("/admin/models", summary="管理员新增模型计费配置")
+def admin_create_model(
+    payload: ModelConfigRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(
+        request,
+        model_configs.create_model_config(
+            provider=payload.provider,
+            model_name=payload.model_name,
+            display_name=payload.display_name,
+            input_multiplier=payload.input_multiplier,
+            output_multiplier=payload.output_multiplier,
+            enabled=payload.enabled,
+            remark=payload.remark,
+        ),
+    )
+
+
+@router.put("/admin/models/{model_id}", summary="管理员更新模型计费配置")
+def admin_update_model(
+    model_id: int,
+    payload: ModelConfigRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(
+        request,
+        model_configs.update_model_config(
+            model_id,
+            provider=payload.provider,
+            model_name=payload.model_name,
+            display_name=payload.display_name,
+            input_multiplier=payload.input_multiplier,
+            output_multiplier=payload.output_multiplier,
+            enabled=payload.enabled,
+            remark=payload.remark,
+        ),
+    )
+
+
+@router.delete("/admin/models/{model_id}", summary="管理员删除模型计费配置")
+def admin_delete_model(
+    model_id: int,
+    request: Request,
+    admin: User = Depends(require_admin),
+) -> JSONResponse:
+    return ok(request, model_configs.delete_model_config(model_id))

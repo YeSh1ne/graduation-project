@@ -25,6 +25,7 @@ from app.rag.orchestrator import retrieve_with_fallback
 from app.services.citations import select_used_citations
 from app.services.llm_gateway import LLMGateway, LLMServiceError
 from app.services.token_ledger import (
+    calculate_token_cost,
     llm_call_reserve_tokens,
     release_hold,
     reserve_tokens,
@@ -168,12 +169,20 @@ def _finalize_hold(
     completion_tokens: int,
     *,
     success: bool,
+    provider: str,
+    model: str,
 ) -> None:
-    """正常结束按实际 usage 结算；失败且无 usage 时整笔退回预扣。"""
+    """正常结束按模型倍率折算实际消耗结算；失败且无 usage 时整笔退回预扣。"""
     total = max(0, int(prompt_tokens)) + max(0, int(completion_tokens))
     try:
         if success or total > 0:
-            settle_hold(hold_id, total)
+            billing = calculate_token_cost(
+                prompt_tokens,
+                completion_tokens,
+                provider=provider,
+                model=model,
+            )
+            settle_hold(hold_id, billing["cost"], note=billing["summary"])
         else:
             release_hold(hold_id)
     except Exception:  # pragma: no cover - 账本异常不应打断已生成内容返回
@@ -212,7 +221,7 @@ def _save_assistant(
 
 
 async def _event_stream(
-    turn: PreparedTurn, trace_id: str
+    turn: PreparedTurn, trace_id: str, gateway: LLMGateway
 ) -> AsyncIterator[str]:
     yield _sse("start", turn.start)
 
@@ -220,7 +229,6 @@ async def _event_stream(
     prompt_tokens = 0
     completion_tokens = 0
     finish_reason = "stop"
-    gateway = LLMGateway()
 
     try:
         async for item in gateway.stream_chat(turn.messages):
@@ -248,6 +256,8 @@ async def _event_stream(
             prompt_tokens,
             completion_tokens,
             success=True,
+            provider=gateway.provider,
+            model=gateway.model,
         )
         for citation in used_citations:
             yield _sse("citation", citation)
@@ -285,6 +295,8 @@ async def _event_stream(
             prompt_tokens,
             completion_tokens,
             success=False,
+            provider=gateway.provider,
+            model=gateway.model,
         )
         raise
     except LLMServiceError as exc:
@@ -304,6 +316,8 @@ async def _event_stream(
             prompt_tokens,
             completion_tokens,
             success=False,
+            provider=gateway.provider,
+            model=gateway.model,
         )
         for citation in used_citations:
             yield _sse("citation", citation)
@@ -332,6 +346,8 @@ async def _event_stream(
             prompt_tokens,
             completion_tokens,
             success=False,
+            provider=gateway.provider,
+            model=gateway.model,
         )
         for citation in used_citations:
             yield _sse("citation", citation)
@@ -366,10 +382,14 @@ async def chat_stream(
         )
 
     # 进入检索与创建消息前先做额度预扣：余额不足返回 429/42902，不产生任何消息。
+    gateway = LLMGateway()
+    reserve_amount = await asyncio.to_thread(
+        llm_call_reserve_tokens, gateway.provider, gateway.model
+    )
     hold = await asyncio.to_thread(
         reserve_tokens,
         current_user.id,
-        llm_call_reserve_tokens(),
+        reserve_amount,
         biz_type="CHAT",
         biz_id=trace_id,
         idempotency_key=f"chat:{trace_id}",
@@ -416,7 +436,7 @@ async def chat_stream(
         )
 
     return StreamingResponse(
-        _event_stream(turn, trace_id),
+        _event_stream(turn, trace_id, gateway),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

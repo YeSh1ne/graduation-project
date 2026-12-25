@@ -5,6 +5,7 @@
 """
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -15,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -372,6 +374,30 @@ class Delivery(Base, TimestampMixin):
     delivered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class ModelConfig(Base, TimestampMixin):
+    """模型计费配置：按（provider, model_name）覆盖该模型的输入/输出 Token 倍率。"""
+
+    __tablename__ = "model_configs"
+    __table_args__ = (
+        UniqueConstraint(
+            "provider", "model_name", name="uq_model_configs_provider_model"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    input_multiplier: Mapped[Decimal] = mapped_column(
+        Numeric(10, 4), default=Decimal("1.0000"), nullable=False
+    )
+    output_multiplier: Mapped[Decimal] = mapped_column(
+        Numeric(10, 4), default=Decimal("1.0000"), nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    remark: Mapped[str] = mapped_column(String(255), default="", nullable=False)
 
 
 class TokenAccount(Base):

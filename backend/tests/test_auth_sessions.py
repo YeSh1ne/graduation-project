@@ -160,3 +160,56 @@ def test_session_flow_and_ownership(client: TestClient) -> None:
     )
     assert archived_chat.status_code == 409
     assert archived_chat.json()["code"] == 40901
+
+    archived_messages = client.get(
+        f"/api/v1/sessions/{conversation_id}/messages", headers=headers_a
+    )
+    assert archived_messages.status_code == 200
+
+    archived_only = client.get(
+        "/api/v1/sessions",
+        headers=headers_a,
+        params={"status": "ARCHIVED"},
+    )
+    assert archived_only.status_code == 200
+    assert archived_only.json()["data"]["total"] == 1
+    assert archived_only.json()["data"]["items"][0]["status"] == "ARCHIVED"
+
+    active_only = client.get(
+        "/api/v1/sessions",
+        headers=headers_a,
+        params={"status": "ACTIVE"},
+    )
+    assert active_only.json()["data"]["total"] == 0
+
+    other_restore = client.post(
+        f"/api/v1/sessions/{conversation_id}/restore", headers=headers_b
+    )
+    assert other_restore.status_code == 404
+    assert other_restore.json()["code"] == 40401
+
+    restored = client.post(
+        f"/api/v1/sessions/{conversation_id}/restore", headers=headers_a
+    )
+    assert restored.status_code == 200
+    assert restored.json()["data"]["status"] == "ACTIVE"
+
+    # 重复恢复保持幂等。
+    restored_again = client.post(
+        f"/api/v1/sessions/{conversation_id}/restore", headers=headers_a
+    )
+    assert restored_again.status_code == 200
+    assert restored_again.json()["data"]["status"] == "ACTIVE"
+
+    assert (
+        client.get(
+            "/api/v1/sessions", headers=headers_a, params={"status": "ARCHIVED"}
+        ).json()["data"]["total"]
+        == 0
+    )
+    assert (
+        client.get(
+            "/api/v1/sessions", headers=headers_a, params={"status": "ACTIVE"}
+        ).json()["data"]["total"]
+        == 1
+    )

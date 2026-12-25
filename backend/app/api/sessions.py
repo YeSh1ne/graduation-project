@@ -106,11 +106,14 @@ def list_sessions(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     include_archived: bool = False,
+    status: Literal["ACTIVE", "ARCHIVED"] | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
     stmt = select(Conversation).where(Conversation.user_id == current_user.id)
-    if not include_archived:
+    if status is not None:
+        stmt = stmt.where(Conversation.status == status)
+    elif not include_archived:
         stmt = stmt.where(Conversation.status == "ACTIVE")
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
@@ -186,6 +189,21 @@ def archive_session(
     conversation = _get_owned_conversation(conversation_id, current_user, db)
     if conversation.status != "ARCHIVED":
         conversation.status = "ARCHIVED"
+        db.commit()
+        db.refresh(conversation)
+    return ok(request, _conversation_dict(conversation))
+
+
+@router.post("/{conversation_id}/restore", summary="恢复已归档会话")
+def restore_session(
+    conversation_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+    conversation = _get_owned_conversation(conversation_id, current_user, db)
+    if conversation.status != "ACTIVE":
+        conversation.status = "ACTIVE"
         db.commit()
         db.refresh(conversation)
     return ok(request, _conversation_dict(conversation))

@@ -1,7 +1,7 @@
 # 接口约定（REST / SSE / MCP）
 
 > 版本：v1.14　日期：2026-12-23  
-> 当前调整（2026-12-24）：新增 **外部 OpenAI 兼容 LLM 网关**（`LLM_PROVIDER=auto/ollama/external`，外部 `/chat/completions` 非流式与 SSE 流式，usage 缺失按字符估算；详见 handoff 第 31 节）与 **API 级限流**（聊天/工作流/Agent/立即执行订阅共用 `llm` 桶，默认 60 次/60 秒，超限 429/42901 + `Retry-After`）；保留 2026-12-23 的 Skill 动态接入与角色权限（`/skills/install`、`/skills/packages`、`DELETE /skills/{skill_id}/package`、`/skills/permissions`、`PUT /skills/roles/{role}/permissions`）、2026-12-24 的动态 Skill 自动路由（`state.route`）与 2026-12-22 的 Token 账本（`/account/*`、`/admin/recharge`，余额不足 429/42902）  
+> 当前调整（2026-12-25）：新增 **模型差异化计价与模型配置管理**：管理员可通过 `GET/POST /api/v1/admin/models` 与 `PUT/DELETE /api/v1/admin/models/{model_id}` 按 `(provider, model_name)` 配置输入/输出 Token 倍率与启用状态；聊天 SSE、工作流 LLM 节点、Agent 工具循环统一按当前模型倍率预扣与结算，未配置/停用模型回退 1:1（详见 handoff 第 33 节）。保留 2026-12-24 的外部 OpenAI 兼容 LLM 网关（`LLM_PROVIDER=auto/ollama/external`）、API 级限流（429/42901 + `Retry-After`）与归档会话查看/恢复（`status=ARCHIVED`、`POST /sessions/{id}/restore`），以及 2026-12-23 的 Skill 动态接入与角色权限、动态 Skill 自动路由（`state.route`）和 Token 账本（`/account/*`、`/admin/recharge`，余额不足 429/42902）  
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
@@ -128,7 +128,8 @@ POST /api/v1/auth/login
 | `POST` | `/sessions` | USER | 新建会话 |
 | `GET` | `/sessions/{conversation_id}` | USER | 会话详情 |
 | `PATCH` | `/sessions/{conversation_id}` | USER | 重命名会话 |
-| `DELETE` | `/sessions/{conversation_id}` | USER | 删除/归档会话 |
+| `DELETE` | `/sessions/{conversation_id}` | USER | 归档会话 |
+| `POST` | `/sessions/{conversation_id}/restore` | USER | 恢复已归档会话为 ACTIVE |
 | `GET` | `/sessions/{conversation_id}/messages` | USER | 会话消息（分页） |
 
 新建会话请求：
@@ -142,9 +143,9 @@ POST /api/v1/auth/login
 
 `scene` 当前代码取值：`BUSINESS_INFO`（商业资讯）、`CUSTOMER_SERVICE`（历史枚举）、`AUTO`（自动识别）。根据新设计，前端不再把 `CUSTOMER_SERVICE` 展示为“售后客服”，后续新增竞品、渠道场景时以独立 `workflow_id` 路由；保留该枚举只为兼容旧数据，具体迁移在实现阶段进行。
 
-- 会话列表默认只返回 `ACTIVE` 会话，支持 `page`、`page_size` 与 `include_archived=true`；
+- 会话列表默认只返回 `ACTIVE` 会话，支持 `page`、`page_size` 与 `include_archived=true`；2026-12-24 起支持 `status=ACTIVE|ARCHIVED` 精确筛选（传入时优先于 `include_archived`），用于“已归档”列表分页展示；
 - 列表与消息接口的 `data` 结构为 `{ "items": [...], "total": 0, "page": 1, "page_size": 20 }`；
-- `DELETE /sessions/{conversation_id}` 为软归档（`status=ARCHIVED`）；归档会话仍可读取详情和消息，但不能继续发起对话。
+- `DELETE /sessions/{conversation_id}` 为软归档（`status=ARCHIVED`）；归档会话仍可读取详情和消息，但不能继续发起对话；`POST /sessions/{conversation_id}/restore` 将归档会话恢复为 `ACTIVE`（重复调用幂等，越权返回 404/40401），恢复后可继续对话，`updated_at` 不变。
 
 ### 2.4 对话（核心，SSE）
 
@@ -481,7 +482,7 @@ Content-Type: application/json
 - 会话落库：`SUCCEEDED / WAITING_CONFIRMATION / MAX_ROUNDS` 写入本轮 user/assistant 消息，助手消息 `tool_calls` 记录 `tool=agent`、`agent_run_id`、`intent`、`status`、步骤摘要、`workflow_run_id`、`subscription_id`、`delivery_id` 与待确认 `pending`（仅掩码）；`FAILED` 不写半截消息。
 - 他人读取或记录不存在返回 `404 / 40409`；ADMIN 可按 ID 读取任意用户的运行记录。
 
-### 2.9 额度与账本（已实现，2026-12-22）
+### 2.9 额度、账本与模型计费配置（已实现，2026-12-25 增加模型差异化计价）
 
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
@@ -491,6 +492,10 @@ Content-Type: application/json
 | `GET` | `/api/v1/admin/accounts` | ADMIN | 账户列表（分页，含 username/role） |
 | `GET` | `/api/v1/admin/ledger?user_id=` | ADMIN | 按用户查看 Token 流水（分页） |
 | `GET` | `/api/v1/admin/accounts/{user_id}/reconcile` | ADMIN | 单用户对账：流水累计/余额/冻结/活动预扣 |
+| `GET` | `/api/v1/admin/models` | ADMIN | 模型配置列表、当前生效模型与生效倍率/来源 |
+| `POST` | `/api/v1/admin/models` | ADMIN | 新增模型配置（`provider+model_name` 唯一） |
+| `PUT` | `/api/v1/admin/models/{model_id}` | ADMIN | 更新模型配置（倍率、显示名、启停、备注，可改模型标识） |
+| `DELETE` | `/api/v1/admin/models/{model_id}` | ADMIN | 删除模型配置；删除后该模型回退默认 1:1 |
 
 余额返回：
 
@@ -541,8 +546,26 @@ Content-Type: application/json
 - 同一 `idempotency_key` 重复提交返回同一结果并带 `idempotent: true`，不重复入账；同键不同金额/用户返回 `409 / 40902`；用户不存在返回 `404 / 40408`；非 ADMIN 调用管理端接口返回 `403 / 40301`。
 - 充值成功返回 `{account, ledger, idempotent}`；账户规则与预扣/结算/回滚口径见 `docs/handoff.md` 第 27 节。
 - 新用户注册自动赠送初始额度（默认 `100000`，配置项 `INITIAL_TOKEN_GRANT`）；老用户首次访问账户或发起 LLM 调用时自动补建账户并赠送。
-- 单次 LLM 调用预扣 `LLM_NUM_CTX + LLM_MAX_TOKENS`（默认 5120），完成后按实际 `prompt_tokens + completion_tokens` 结算；失败/取消且没有 usage 时整笔回滚。
-- 聊天 `/chat/stream` 在检索与创建消息前预扣；余额不足返回 HTTP `429 + code=42902`，`data={balance, required}`，不创建会话/消息。工作流在创建运行前预检余额，不足返回 `429 / 42902`；Agent 工具循环余额不足时运行状态为 `FAILED` 并在回答中说明。
+- 单次 LLM 调用预扣按当前模型倍率计算：`ceil(LLM_NUM_CTX × 输入倍率 + LLM_MAX_TOKENS × 输出倍率)`，未配置/停用模型默认 `1×/1×`（即默认 5120）；完成后按实际 `ceil(prompt_tokens × 输入倍率 + completion_tokens × 输出倍率)` 结算并在 SETTLE 流水备注写入计价明细；`TokenHold.actual_tokens` 记录折算后的实际额度消耗；失败/取消且没有 usage 时整笔回滚。
+- 聊天 `/chat/stream` 在检索与创建消息前预扣；余额不足返回 HTTP `429 + code=42902`，`data={balance, required}`，不创建会话/消息。工作流在创建运行前按当前模型倍率预检余额，不足返回 `429 / 42902`；Agent 工具循环余额不足时运行状态为 `FAILED` 并在回答中说明。
+
+模型配置请求（`POST` / `PUT`）：
+
+```json
+{
+  "provider": "external",
+  "model_name": "gpt-4o-mini",
+  "display_name": "外部小模型",
+  "input_multiplier": 2.0,
+  "output_multiplier": 4.0,
+  "enabled": true,
+  "remark": "测试倍率"
+}
+```
+
+- `provider` 仅支持 `ollama` / `external`（`openai` 等别名会归一为 `external`）；倍率范围 `0～1000`，最多 4 位小数；非法参数返回 `400 / 40001`。
+- 重复 `(provider, model_name)` 返回 `409 / 40905`；配置不存在返回 `404 / 40411`；非 ADMIN 返回 `403 / 40301`。API Key 仍由后端环境变量配置，不在请求或响应中出现。
+- 列表返回 `items` 与 `active`（`provider`、`model`、`input_multiplier`、`output_multiplier`、`pricing_source=config|default`、`config_id`）；`enabled=false` 只停用该计价配置并回退 1:1，不切换运行时默认模型。
 
 ### 2.10 Skill 动态接入与角色权限（已实现，2026-12-23）
 

@@ -7,4 +7,8 @@ export const accountApi = {
   adminAccounts: (params = {}) => request(`/admin/accounts${buildQuery(params)}`),
   adminLedger: (params = {}) => request(`/admin/ledger${buildQuery(params)}`),
   adminReconcile: (userId) => request(`/admin/accounts/${userId}/reconcile`),
+  adminModels: () => request('/admin/models'),
+  adminCreateModel: (body) => request('/admin/models', { method: 'POST', body }),
+  adminUpdateModel: (id, body) => request(`/admin/models/${id}`, { method: 'PUT', body }),
+  adminDeleteModel: (id) => request(`/admin/models/${id}`, { method: 'DELETE' }),
 }

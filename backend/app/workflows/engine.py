@@ -17,6 +17,7 @@ from app.services.citations import select_used_citations
 from app.services.llm_gateway import LLMGateway
 from app.services.token_ledger import (
     InsufficientTokensError,
+    calculate_token_cost,
     get_balance,
     llm_call_reserve_tokens,
     release_hold,
@@ -177,7 +178,8 @@ def _execute_node(
                 history=state["nodes"].get("memory", {}).get("model_history", []),
                 search_errors=source.get("result", {}).get("errors", []),
             )
-        reserve = llm_call_reserve_tokens()
+        llm = LLMGateway()
+        reserve = llm_call_reserve_tokens(llm.provider, llm.model)
         hold = reserve_tokens(
             user_id,
             reserve,
@@ -186,15 +188,17 @@ def _execute_node(
             idempotency_key=f"wf:{run_id}:{node['id']}:{secrets.token_hex(4)}",
         )
         try:
-            completion = LLMGateway().complete_chat(messages)
+            completion = llm.complete_chat(messages)
         except Exception:
             release_hold(hold["id"])
             raise
-        settle_hold(
-            hold["id"],
-            int(completion.prompt_tokens or 0)
-            + int(completion.completion_tokens or 0),
+        billing = calculate_token_cost(
+            int(completion.prompt_tokens or 0),
+            int(completion.completion_tokens or 0),
+            provider=llm.provider,
+            model=llm.model,
         )
+        settle_hold(hold["id"], billing["cost"], note=billing["summary"])
         citations = select_used_citations(completion.content, _citations(chunks))
         return (
             {
@@ -269,7 +273,8 @@ def run_workflow(
         # 有 LLM 节点的工作流在创建运行记录前检查一次余额，余额不足直接 429/42902。
         if any(node.get("type") == "llm" for node in version.definition.get("nodes", [])):
             account = get_balance(user_id)
-            required = llm_call_reserve_tokens()
+            gateway = LLMGateway()
+            required = llm_call_reserve_tokens(gateway.provider, gateway.model)
             if account["balance"] < required:
                 raise InsufficientTokensError(
                     balance=account["balance"], required=required

@@ -605,5 +605,18 @@ start
 
 ## 12. 2026-12-24 外部 LLM 网关与 API 级限流补充
 
-- 模型网关：`services/llm_gateway.py` 的 `LLMGateway` 统一封装本地 Ollama `/api/chat` 与外部 OpenAI-compatible `/chat/completions`。`LLM_PROVIDER=auto` 在外部 URL 与模型名均配置时选 `external`，否则选 `ollama`；支持显式 `ollama`/`external`。外部非流式与 SSE 流式均支持 Bearer Key、超时与错误映射；流式默认带 `stream_options.include_usage`，缺失 usage 时按字符保守估算。聊天、工作流、Agent 调用方不变，usage 仍由原 Token 账本预扣/结算/回滚；模型差异化计价尚未实现，当前 1 token 抵扣 1 额度单位。
+- 模型网关：`services/llm_gateway.py` 的 `LLMGateway` 统一封装本地 Ollama `/api/chat` 与外部 OpenAI-compatible `/chat/completions`。`LLM_PROVIDER=auto` 在外部 URL 与模型名均配置时选 `external`，否则选 `ollama`；支持显式 `ollama`/`external`。外部非流式与 SSE 流式均支持 Bearer Key、超时与错误映射；流式默认带 `stream_options.include_usage`，缺失 usage 时按字符保守估算。聊天、工作流、Agent 调用方不变，usage 仍由原 Token 账本预扣/结算/回滚；2026-12-25 起按模型配置倍率差异化计价（见第 14 节）。
 - API 级限流：`core/rate_limit.py` 实现进程内滑动窗口限流器，`enforce_api_rate_limit` 按用户与桶计数，超限抛 `AppError(429, 42901)` 并带 `Retry-After`。`/chat/stream`、`/workflows/{id}/run`、`/agent/run`、`/subscriptions/{id}/run` 在进入读库/检索/预扣 Token 之前共用 `llm` 桶（默认 60 次/60 秒）；后台调度与普通查询接口不限流，MCP 使用独立限流。该实现为单进程内存版，重启清零、多实例不共享，Redis Lua 与 MySQL 迁移仍为后续目标。
+
+## 13. 2026-12-24 归档会话查看/恢复补充
+
+- 后端：`GET /sessions` 新增可选 `status=ACTIVE|ARCHIVED` 精确筛选（优先于 `include_archived`）；新增 `POST /sessions/{conversation_id}/restore`，仅本人可调用，将 `ARCHIVED` 置回 `ACTIVE`，重复调用幂等，不修改 `updated_at`。归档会话仍允许读详情与消息，禁止继续发起聊天/工作流/Agent 对话（409/40901）。
+- 前端：聊天页侧栏“最近会话 / 已归档”双 Tab，归档列表懒加载；归档会话可只读查看历史消息，底部隐藏输入区并显示只读提示与“恢复会话”按钮；侧栏列表项也可直接恢复；恢复后移回最近列表并自动聚焦输入框。归档列表当前只加载前 100 条，未做分页加载更多。
+
+## 14. 2026-12-25 模型差异化计价与模型配置管理补充
+
+- 配置模型：新增 `model_configs` 表，按 `(provider, model_name)` 唯一保存 `display_name`、`input_multiplier`、`output_multiplier`（`Numeric(10,4)`，Decimal 计算，范围 `0～1000`）、`enabled` 与 `remark`。运行时默认模型仍由 `LLM_PROVIDER`、`EXTERNAL_LLM_*`、`OLLAMA_MODEL` 决定，管理员可配置计价倍率与启停，配置表不保存 API Key、不负责切换默认模型。
+- 计价解析：`services/model_configs.py::resolve_model_pricing(provider, model)` 查询启用配置；未配置、停用或旧库无表时回退 `1×输入 / 1×输出`。`calculate_token_cost` 返回 `ceil(prompt_tokens × 输入倍率 + completion_tokens × 输出倍率)` 与计价摘要；`llm_call_reserve_tokens` 按相同倍率加权 `llm_num_ctx + llm_max_tokens` 向上取整，默认倍率下仍为 5120。
+- 统一接入：聊天 SSE、工作流 `llm` 节点、Agent `_complete_chat_tracked`（含自动路由与工具循环）在创建 `LLMGateway` 后按其实例 `provider/model` 预扣；完成后 `settle_hold(..., cost, note=summary)` 按折算额度多退少补，并将计价公式写入 SETTLE 流水备注。`TokenHold.actual_tokens` 记录折算后的实际额度消耗；回滚、对账与管理员充值口径不变。
+- 管理入口：ADMIN 通过 `/api/v1/admin/models` 增删改查配置并查看当前生效模型与 `pricing_source`；账户页 ADMIN 区块新增“模型计费配置”面板。普通用户只读自己的余额与流水。
+- 边界：预扣上限依赖配置的 `LLM_NUM_CTX` / `LLM_MAX_TOKENS`；真实外部模型超长上下文或价格调整后极端情况可能触发结算补扣（受可用余额限制，不透支）。Redis Lua 预扣/共享限流与 MySQL 数值迁移验证仍待后续。

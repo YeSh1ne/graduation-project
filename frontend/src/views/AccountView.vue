@@ -31,7 +31,7 @@
 
         <div class="side-note">
           <p class="side-note-title">额度规则</p>
-          <p>每次模型调用前按上下文窗口与最大输出预扣，结束后按真实 usage 结算；失败会整笔退回预扣。</p>
+          <p>每次模型调用前按当前模型倍率预扣，结束后按真实输入/输出 Token 倍率结算；未配置的模型按 1:1 计费，失败会整笔退回预扣。</p>
         </div>
 
         <div class="side-footer">
@@ -200,6 +200,103 @@
             </div>
           </div>
 
+          <div class="panel model-panel" aria-label="模型计费配置">
+            <div class="panel-head">
+              <div>
+                <h3>模型计费配置</h3>
+                <p>按提供方 + 模型名配置输入/输出 Token 倍率；未配置或已停用的模型按默认 1:1 扣额度。API Key 仍由后端环境变量管理，不会在此保存或回显。</p>
+              </div>
+              <span class="count-pill">{{ models.total }} 条配置</span>
+            </div>
+
+            <div v-if="models.active" class="active-model-bar">
+              <span class="active-model-label">当前生效模型</span>
+              <strong>{{ models.active.provider }} / {{ models.active.model }}</strong>
+              <span>输入 ×{{ formatMultiplier(models.active.input_multiplier) }} · 输出 ×{{ formatMultiplier(models.active.output_multiplier) }}</span>
+              <span class="type-badge" :class="models.active.pricing_source === 'config' ? 'type-settle' : 'type-refund'">
+                {{ models.active.pricing_source === 'config' ? '专属配置生效' : '默认 1:1' }}
+              </span>
+            </div>
+
+            <form class="model-form" @submit.prevent="submitModel">
+              <label>
+                <span>提供方</span>
+                <select v-model="modelForm.provider">
+                  <option value="ollama">ollama（本地）</option>
+                  <option value="external">external（OpenAI 兼容）</option>
+                </select>
+              </label>
+              <label>
+                <span>模型名</span>
+                <input v-model.trim="modelForm.model_name" type="text" maxlength="128" required placeholder="例如 qwen3.5:9b" />
+              </label>
+              <label>
+                <span>显示名（可选）</span>
+                <input v-model.trim="modelForm.display_name" type="text" maxlength="128" placeholder="例如 本地 Qwen" />
+              </label>
+              <label>
+                <span>输入倍率</span>
+                <input v-model.number="modelForm.input_multiplier" type="number" min="0" max="1000" step="0.0001" required />
+              </label>
+              <label>
+                <span>输出倍率</span>
+                <input v-model.number="modelForm.output_multiplier" type="number" min="0" max="1000" step="0.0001" required />
+              </label>
+              <label>
+                <span>备注（可选）</span>
+                <input v-model.trim="modelForm.remark" type="text" maxlength="255" placeholder="例如 外部旗舰模型" />
+              </label>
+              <label class="model-check">
+                <input v-model="modelForm.enabled" type="checkbox" />
+                <span>启用该计价配置</span>
+              </label>
+              <div class="model-form-actions">
+                <button type="submit" class="primary-button" :disabled="savingModel">
+                  {{ savingModel ? '保存中…' : editingModelId ? '保存修改' : '新增配置' }}
+                </button>
+                <button v-if="editingModelId" type="button" class="ghost-button" :disabled="savingModel" @click="resetModelForm">取消编辑</button>
+              </div>
+            </form>
+
+            <div v-if="modelsLoading" class="panel-state">正在读取模型配置…</div>
+            <div v-else-if="!models.items.length" class="panel-state">尚未配置模型倍率，当前全部按 1:1 计费。</div>
+            <div v-else class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>提供方</th>
+                    <th>模型</th>
+                    <th>输入倍率</th>
+                    <th>输出倍率</th>
+                    <th>状态</th>
+                    <th>备注</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in models.items" :key="item.id">
+                    <td>{{ item.provider }}</td>
+                    <td>
+                      <strong>{{ item.model_name }}</strong>
+                      <small class="sub-line">{{ item.display_name || '未填写显示名' }}</small>
+                    </td>
+                    <td>×{{ formatMultiplier(item.input_multiplier) }}</td>
+                    <td>×{{ formatMultiplier(item.output_multiplier) }}</td>
+                    <td>
+                      <span class="type-badge" :class="item.enabled ? 'type-grant' : 'type-refund'">{{ item.enabled ? '启用' : '停用' }}</span>
+                      <span v-if="item.is_active" class="type-badge type-settle active-tag">当前模型</span>
+                    </td>
+                    <td class="remark-cell">{{ item.remark || '—' }}</td>
+                    <td class="action-cell">
+                      <button type="button" class="link-button" @click="startEditModel(item)">编辑</button>
+                      <button type="button" class="link-button" @click="deleteModel(item)">删除</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           <div v-if="adminLedgerUser" class="panel admin-ledger-panel">
             <div class="panel-head panel-head--compact">
               <div>
@@ -263,6 +360,20 @@ const accounts = reactive({ items: [], total: 0 })
 const adminLedger = reactive({ items: [], total: 0, page: 1, page_size: 20 })
 const adminLedgerUser = ref(null)
 
+const modelsLoading = ref(false)
+const savingModel = ref(false)
+const editingModelId = ref(null)
+const models = reactive({ items: [], total: 0, active: null })
+const modelForm = reactive({
+  provider: 'ollama',
+  model_name: '',
+  display_name: '',
+  input_multiplier: 1,
+  output_multiplier: 1,
+  enabled: true,
+  remark: '',
+})
+
 const rechargeForm = reactive({
   user_id: null,
   amount: 10000,
@@ -299,6 +410,12 @@ function typeClass(type) {
 
 function formatNumber(value) {
   return Number(value || 0).toLocaleString('zh-CN')
+}
+
+function formatMultiplier(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '1'
+  return number.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 }
 
 function formatTime(value) {
@@ -347,6 +464,19 @@ async function loadAccounts() {
   accounts.total = data?.total ?? 0
 }
 
+async function loadModels() {
+  if (!isAdmin.value) return
+  modelsLoading.value = true
+  try {
+    const data = await accountApi.adminModels()
+    models.items = data?.items || []
+    models.total = data?.total ?? 0
+    models.active = data?.active || null
+  } finally {
+    modelsLoading.value = false
+  }
+}
+
 async function loadAll() {
   loading.value = true
   errorMessage.value = ''
@@ -354,6 +484,7 @@ async function loadAll() {
     await loadBalance()
     await loadLedger(ledgerPage.value)
     await loadAccounts()
+    await loadModels()
   } catch (error) {
     if (handleAuthError(error)) return
     errorMessage.value = error?.message || '加载账户信息失败，请稍后重试。'
@@ -438,6 +569,85 @@ async function submitRecharge() {
     errorMessage.value = error?.message || '充值失败，请稍后重试。'
   } finally {
     recharging.value = false
+  }
+}
+
+function resetModelForm() {
+  editingModelId.value = null
+  modelForm.provider = 'ollama'
+  modelForm.model_name = ''
+  modelForm.display_name = ''
+  modelForm.input_multiplier = 1
+  modelForm.output_multiplier = 1
+  modelForm.enabled = true
+  modelForm.remark = ''
+}
+
+function startEditModel(item) {
+  editingModelId.value = item.id
+  modelForm.provider = item.provider
+  modelForm.model_name = item.model_name
+  modelForm.display_name = item.display_name || ''
+  modelForm.input_multiplier = Number(item.input_multiplier)
+  modelForm.output_multiplier = Number(item.output_multiplier)
+  modelForm.enabled = Boolean(item.enabled)
+  modelForm.remark = item.remark || ''
+  notice.value = `正在编辑模型配置：${item.provider} / ${item.model_name}`
+}
+
+async function submitModel() {
+  errorMessage.value = ''
+  notice.value = ''
+  const input = Number(modelForm.input_multiplier)
+  const output = Number(modelForm.output_multiplier)
+  if (!modelForm.model_name) {
+    errorMessage.value = '请填写模型名。'
+    return
+  }
+  if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0 || input > 1000 || output > 1000) {
+    errorMessage.value = '输入/输出倍率必须在 0 到 1000 之间。'
+    return
+  }
+  const payload = {
+    provider: modelForm.provider,
+    model_name: modelForm.model_name,
+    display_name: modelForm.display_name,
+    input_multiplier: input,
+    output_multiplier: output,
+    enabled: modelForm.enabled,
+    remark: modelForm.remark,
+  }
+  savingModel.value = true
+  try {
+    if (editingModelId.value) {
+      await accountApi.adminUpdateModel(editingModelId.value, payload)
+      notice.value = `已更新模型配置：${payload.provider} / ${payload.model_name}。`
+    } else {
+      await accountApi.adminCreateModel(payload)
+      notice.value = `已新增模型配置：${payload.provider} / ${payload.model_name}。`
+    }
+    resetModelForm()
+    await loadModels()
+  } catch (error) {
+    if (handleAuthError(error)) return
+    errorMessage.value = error?.message || '保存模型配置失败，请稍后重试。'
+  } finally {
+    savingModel.value = false
+  }
+}
+
+async function deleteModel(item) {
+  if (!window.confirm(`确认删除模型配置「${item.provider} / ${item.model_name}」？删除后将回退默认 1:1 倍率，历史流水保留。`)) return
+  errorMessage.value = ''
+  notice.value = ''
+  try {
+    await accountApi.adminDeleteModel(item.id)
+    if (editingModelId.value === item.id) resetModelForm()
+    notice.value = `已删除模型配置：${item.provider} / ${item.model_name}。`
+    await loadModels()
+  } catch (error) {
+    if (handleAuthError(error)) return
+    errorMessage.value = error?.message || '删除模型配置失败，请稍后重试。'
   }
 }
 
@@ -917,6 +1127,80 @@ onMounted(loadAll)
 .admin-ledger-panel {
   margin-top: 16px;
 }
+.model-panel {
+  margin-top: 16px;
+}
+.active-model-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border: 1px solid #dbe4ff;
+  border-radius: 12px;
+  background: #f5f8ff;
+  color: var(--color-text);
+  font-size: 13px;
+}
+.active-model-label {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.model-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: #fbfcff;
+}
+.model-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.model-form input[type='text'],
+.model-form input[type='number'],
+.model-form select {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--color-ink);
+  font-size: 13px;
+}
+.model-form input:focus,
+.model-form select:focus {
+  outline: 2px solid #b9c9ff;
+  border-color: #8fa8f8;
+}
+.model-check {
+  flex-direction: row !important;
+  align-items: center;
+  align-self: center;
+  gap: 8px !important;
+  color: var(--color-text) !important;
+}
+.model-check input {
+  width: 16px;
+  height: 16px;
+}
+.model-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  grid-column: span 2;
+}
+.active-tag {
+  margin-left: 6px;
+}
 @media (max-width: 900px) {
   .account-layout {
     grid-template-columns: 1fr;
@@ -932,6 +1216,12 @@ onMounted(loadAll)
   }
   .admin-grid {
     grid-template-columns: 1fr;
+  }
+  .model-form {
+    grid-template-columns: 1fr 1fr;
+  }
+  .model-form-actions {
+    grid-column: span 2;
   }
 }
 </style>

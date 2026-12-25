@@ -12,6 +12,7 @@ Redis Lua 预扣作为后续部署增强，不改变本模块的账本口径：
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -22,6 +23,11 @@ from app.core.config import settings
 from app.core.errors import AppError
 from app.db import SessionLocal, utcnow
 from app.db.models import TokenAccount, TokenHold, TokenLedger, User
+from app.services.model_configs import (
+    calculate_token_cost,
+    ceil_units,
+    resolve_model_pricing,
+)
 
 INITIAL_GRANT_BIZ_TYPE = "GRANT"
 HOLD_BIZ_TYPE = "HOLD"
@@ -42,9 +48,17 @@ class InsufficientTokensError(AppError):
         )
 
 
-def llm_call_reserve_tokens() -> int:
-    """单次 LLM 调用的保守预扣上限：上下文窗口 + 最大输出。"""
-    return max(1, int(settings.llm_num_ctx) + int(settings.llm_max_tokens))
+def llm_call_reserve_tokens(
+    provider: str | None = None,
+    model: str | None = None,
+) -> int:
+    """单次 LLM 调用的保守预扣上限：按当前模型倍率加权上下文窗口与最大输出。"""
+    pricing = resolve_model_pricing(provider, model)
+    raw = (
+        Decimal(int(settings.llm_num_ctx)) * pricing["input_multiplier"]
+        + Decimal(int(settings.llm_max_tokens)) * pricing["output_multiplier"]
+    )
+    return max(1, ceil_units(raw))
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -241,9 +255,15 @@ def reserve_tokens(
         return _hold_dict(hold)
 
 
-def settle_hold(hold_id: int, actual_tokens: int) -> dict[str, Any]:
-    """按实际 usage 结算：多退少补；已终态的预扣重复调用保持幂等。"""
+def settle_hold(
+    hold_id: int, actual_tokens: int, *, note: str | None = None
+) -> dict[str, Any]:
+    """按实际额度消耗结算：多退少补；已终态的预扣重复调用保持幂等。
+
+    ``actual_tokens`` 是经模型倍率折算后的实际扣减额度；``note`` 用于把计价明细写入流水备注。
+    """
     actual_tokens = max(0, int(actual_tokens))
+    note_text = str(note or "").strip()[:180]
     with SessionLocal() as db:
         hold = db.scalar(
             select(TokenHold).where(TokenHold.id == hold_id).with_for_update()
@@ -281,6 +301,8 @@ def settle_hold(hold_id: int, actual_tokens: int) -> dict[str, Any]:
             account.frozen = int(account.frozen) - amount
             account.balance = int(account.balance) - extra
             delta = -extra
+        if note_text:
+            remark = f"{remark}（{note_text}）"[:255]
         account.updated_at = utcnow()
         hold.status = "SETTLED"
         hold.actual_tokens = actual
