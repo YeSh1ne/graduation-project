@@ -24,6 +24,7 @@ from app.agent.intent import (
     INTENT_SUBSCRIPTION,
     INTENT_UNSUPPORTED,
     detect_intent,
+    is_product_service_query,
 )
 from app.core.errors import AppError
 from app.db import SessionLocal
@@ -165,10 +166,10 @@ def _available_tools(user: User) -> list[dict[str, Any]]:
 
 
 def _dynamic_skill_terms() -> list[tuple[str, str]]:
-    """已动态上传的 Skill 的 (skill_id, 名称)，用于显式点名时的规则路由。"""
+    """可显式点名的 Skill 的 (skill_id, 名称)：动态上传 Skill 与商品客服。"""
     terms: list[tuple[str, str]] = []
     for manifest in list_skills():
-        if manifest.get("source") == "uploaded":
+        if manifest.get("source") == "uploaded" or manifest.get("skill_id") == "product_cs":
             terms.append(
                 (str(manifest.get("skill_id") or ""), str(manifest.get("name") or ""))
             )
@@ -176,7 +177,7 @@ def _dynamic_skill_terms() -> list[tuple[str, str]]:
 
 
 def _matching_skill_tools(user: User, message: str) -> list[dict[str, Any]]:
-    """SKILL 路由下只暴露被点名的动态 Skill；未命中时回退全部授权工具。"""
+    """SKILL 路由下优先暴露被点名的 Skill；商品使用问题只暴露商品客服 Skill。"""
     tools = _available_tools(user)
     lowered = str(message or "").lower()
     matched = [
@@ -190,7 +191,15 @@ def _matching_skill_tools(user: User, message: str) -> list[dict[str, Any]]:
             )
         )
     ]
-    return matched or tools
+    if matched:
+        return matched
+    if is_product_service_query(message):
+        product_tools = [
+            item for item in tools if str(item.get("skill_id") or "") == "product_cs"
+        ]
+        if product_tools:
+            return product_tools
+    return tools
 
 
 def _dynamic_skill_candidates(user: User) -> list[dict[str, Any]]:
@@ -678,10 +687,38 @@ def _extract_ids(result_payload: dict[str, Any]) -> tuple[int | None, int | None
     preview = result_payload.get("preview")
     if isinstance(preview, dict):
         if subscription_id is None and isinstance(preview.get("subscription_id"), int):
-            subscription_id = int(preview["subscription_id"])
+            subscription_id = preview["subscription_id"]
         if delivery_id is None and isinstance(preview.get("delivery_id"), int):
-            delivery_id = int(preview["delivery_id"])
+            delivery_id = preview["delivery_id"]
     return subscription_id, delivery_id
+
+
+def _product_cs_citations(result_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """把商品客服 Skill 的公开证据转换为前端可展示的参考资料。"""
+    if result_payload.get("outcome") != "EVIDENCE_FOUND":
+        return []
+    citations: list[dict[str, Any]] = []
+    rows = result_payload.get("results")
+    if not isinstance(rows, list):
+        return citations
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = row.get("source_url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            continue
+        citations.append(
+            {
+                "index": len(citations) + 1,
+                "document_id": None,
+                "chunk_id": None,
+                "title": str(row.get("title") or "商品资料")[:200],
+                "source": str(row.get("source") or "公开网页")[:120],
+                "source_url": url,
+                "publish_time": None,
+            }
+        )
+    return citations
 
 
 def _observation_text(payload: Any) -> str:
@@ -1070,6 +1107,10 @@ def _run_subscription_loop(
         action, payload = parsed
         if action == "final_answer":
             answer = str(payload.get("answer") or "").strip() or "已完成。"
+            guard = state.get("product_cs_guard")
+            if isinstance(guard, dict) and guard.get("message"):
+                # 商品信息或证据不足时，用 Skill 的确定性拒答兜底，避免模型用常识补全。
+                return "SUCCEEDED", str(guard["message"])
             failure = _final_answer_failure_reason(state["steps"], answer)
             if failure:
                 state["errors"].append(
@@ -1309,6 +1350,19 @@ def _run_subscription_loop(
         latency_ms = round((time.perf_counter() - started) * 1000)
         result_payload = output.get("result") if isinstance(output.get("result"), dict) else {}
         result_status = str(result_payload.get("status") or "OK")
+        if tool == "product_cs":
+            product_outcome = str(result_payload.get("outcome") or "")
+            if product_outcome == "EVIDENCE_FOUND":
+                citations = _product_cs_citations(result_payload)
+                if citations:
+                    state["citations"] = citations
+                state.pop("product_cs_guard", None)
+            elif product_outcome in {"NEED_MORE_INFO", "INSUFFICIENT_EVIDENCE"}:
+                state["product_cs_guard"] = {
+                    "outcome": product_outcome,
+                    "message": str(result_payload.get("message") or "").strip(),
+                }
+                state["citations"] = []
         subscription_id, delivery_id = _extract_ids(result_payload)
         if is_write and result_status == "NEED_CONFIRMATION":
             step = {

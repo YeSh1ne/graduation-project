@@ -1,13 +1,13 @@
 # 项目交接文档
 
 > 项目：商业资讯与客户服务的 Agent 系统  
-> 更新日期：2026-12-25  
-> 本次主题：**管理员工作流管理页（ADMIN `/api/v1/admin/workflows*` 接口、`/workflows` 前端页、启停与版本回滚、全局执行记录筛选分页，第 35 节）**；保留 2026-12-25 的订阅检索与飞书摘要质量优化（第 34 节）、模型差异化计价与模型配置管理（第 33 节）、2026-12-24 的归档会话查看/恢复（第 32 节）、外部 OpenAI 兼容 LLM 网关与 API 级限流（第 31 节）、Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径
+> 更新日期：2026-12-26  
+> 本次主题：**商品客户服务 Skill（`product_cs 1.0.0`，动态识别商品、按需公开检索、证据不足拒答，第 36 节）**；保留 2026-12-25 的管理员工作流管理页（第 35 节）、订阅检索与飞书摘要质量优化（第 34 节）、模型差异化计价与模型配置管理（第 33 节）、2026-12-24 的归档会话查看/恢复（第 32 节）、外部 OpenAI 兼容 LLM 网关与 API 级限流（第 31 节）、Agent 动态 Skill 自动路由（第 30 节）、会话归档交互修复（第 29 节）、2026-12-23 的动态接入 Skill（第 28 节）、2026-12-22 的 Token 账本与额度控制（第 27 节）及此前订阅调度纠偏、订阅彻底删除、智能体实测修复、P2 Agent 多步工具循环、P1 Skill 封装与包规范对齐、P0 并发加固、知识库清理和“本地知识库 → 百度/360 通用搜索 → 中国新闻网/钛媒体固定站点降级并入库”口径
 > 适用环境：Windows 原生后端与前端；开发阶段 SQLite + 嵌入式 Chroma + Ollama
 
 ## 1. 交接摘要
 
-当前已完成数据与 RAG 最小闭环、百度/360 纯爬虫搜索、JWT 认证、会话与消息、流式聊天页、最小 MCP 服务、Skill Registry（4 个业务 Skill：`news_search`、`subscription_search`、`subscription_manage`、`notification_push`；历史实验骨架 `cs_faq` 已删除）、独立非流式的 `business_news 1.1.0`，以及**订阅摘要推送后端 MVP + 并发加固 + 两个订阅/推送 Skill**。商业资讯支持最近 6 条短期记忆、相关性追问、无关话题隔离、实际引用和成功消息落库；用户已确认其真实搜索与 Ollama 在线验收通过，但未提供 run_id 或结果快照。订阅前端管理页已于 2026-12-19 追加实现，见第 15 节。
+当前已完成数据与 RAG 最小闭环、百度/360 纯爬虫搜索、JWT 认证、会话与消息、流式聊天页、最小 MCP 服务、Skill Registry（5 个业务 Skill：`news_search`、`subscription_search`、`subscription_manage`、`notification_push`、`product_cs`；历史实验骨架 `cs_faq` 已删除）、独立非流式的 `business_news 1.1.0`，以及**订阅摘要推送后端 MVP + 并发加固 + 两个订阅/推送 Skill**。商业资讯支持最近 6 条短期记忆、相关性追问、无关话题隔离、实际引用和成功消息落库；用户已确认其真实搜索与 Ollama 在线验收通过，但未提供 run_id 或结果快照。订阅前端管理页已于 2026-12-19 追加实现，见第 15 节。
 
 本次新增 `subscription_search 1.0.0` 与第二条工作流 `subscription_digest 1.0.0`，实现订阅 CRUD、秒数/`30m`/`1h`/`1d` 等 interval、五字段 cron、15 秒数据库轮询、手动执行、增量摘要、飞书自定义机器人 Webhook、运行与投递记录。只有投递成功才推进最多 500 个文档 ID 的已推送游标；无增量为 `NO_CHANGE`，不调用模型、不推送。推送失败为 `DELIVERY_FAILED`，已生成报告保留在投递记录中，只通过重试接口重投，不重新搜索或生成。
 
@@ -47,7 +47,10 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 
 2026-12-25 管理员工作流管理页（第 35 节）：新增 `backend/app/workflows/registry.py` 管理员查询与运维函数（全部工作流汇总、定义与版本详情、启停、版本切换、全局执行记录过滤分页与运行摘要），以及 `api/workflows.py` 六个 ADMIN 接口 `/api/v1/admin/workflows*`；普通用户访问返回 `403/40301`，不存在的工作流/版本返回 `404/40406`。`register_definition(..., preserve_state=True)` 调整为：磁盘版本已登记过且管理员已回滚到其他版本时，启动同步保留管理员的 `current_version`；仅首次发现的新版本自动成为当前版本。前端新增 `frontend/src/api/workflows.js`、`frontend/src/views/WorkflowsView.vue` 与 `/workflows` 路由，管理员侧栏入口同步到聊天、订阅、账户、Skill 管理页；页面支持工作流总览、全部工作流（含停用）、节点编排、版本历史与回滚、全局执行记录状态过滤/分页及完整运行状态弹窗。新增 `tests/test_admin_workflows.py` 4 项，后端全量 **`225 passed in 54.41s`**，`compileall -q app` 与前端 `npm run build` 通过；测试副作用 `data/logs/mcp_audit.jsonl` 已恢复；未做真实浏览器点击复测。
 
+2026-12-26 商品客户服务 Skill（第 36 节）：新增内置 `product_cs 1.0.0`（`SKILL.md + manifest.json + scripts/adapter.py`，权限 `product:search`，默认仅 USER/ADMIN 可用，SERVICE/MCP 不暴露）。该 Skill 不绑定具体商品、不要求全量商品入库：从用户问题提取品牌、品类、型号、京东商品链接/SKU；没有型号或链接时返回 `NEED_MORE_INFO` 请用户补充；有型号或链接后按需调用百度/360 公开搜索与京东等平台域名限定检索，抓取公开商品页/说明书/问答，抓取失败时仅用足够长的搜索摘要兜底，只保留包含该型号/SKU 的候选证据，证据不足返回 `INSUFFICIENT_EVIDENCE`，不写长期知识库。Agent 增加商品使用/故障问法规则路由（“电饭煲怎么预约定时”不会因含“定时”误入订阅），商品问题只向模型暴露 `product_cs`；证据结果映射为前端参考资料，拒答时用 Skill 的确定性文案兜底，防止模型用常识补全。新增 `backend/tests/test_product_cs.py` 6 项，后端全量 **`231 passed in 55.08s`**；对 `MB-FB40Simple101` 在线试跑因只搜到 `Simple111` 而严格拒答，对 `MB-FB40Simple111` 在线试跑为 `EVIDENCE_FOUND`（1 条搜索摘要，未写库）；未做浏览器渲染在线验证、真实模型/浏览器点击复测与重启后端登记。
+
 最近实际验证结果（按时间顺序）：
+- 2026-12-26 商品客户服务 Skill 后复测：后端全量 `pytest -q` 为 **`231 passed in 55.08s`**（新增 `test_product_cs.py` 6 项：商品提取与信息不足拒答、公开证据收集且不入库、仅商品链接时按 SKU 检索并抓取商品页、无证据拒答、Agent 商品意图只路由 `product_cs` 并生成引用、缺失商品信息时确定性拒答兜底）；`python -m compileall -q app` 通过；在线直接调用 Skill：`MB-FB40Simple101` 返回 `INSUFFICIENT_EVIDENCE`（搜索结果均为 `Simple111`，未用其他型号代替），`MB-FB40Simple111` 返回 `EVIDENCE_FOUND`（1 条什么值得买摘要，候选 9、抓取 2 页、摘要兜底 1 次）；本次在线为百度安全验证、360 返回结果，`use_browser=False`，未写长期知识库。未做真实 Ollama 智能体对话、浏览器模式抓取与重启后端后的页面复测。
 - 2026-12-25 管理员工作流管理页后复测：后端全量 `pytest -q` 为 **`225 passed in 54.41s`**（新增 `test_admin_workflows.py` 4 项：权限拒绝、全部工作流与版本详情、启停与版本回滚重启持久化、全局执行记录过滤/分页/详情/最近运行摘要）；`python -m compileall -q app` 通过；前端 `npm run build` 通过（新增 `WorkflowsView` 与 `api/workflows.js`）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器点击复测与重启后的在线工作流运行验证。
 - 2026-12-24 归档会话查看/恢复后复测：后端全量 `pytest -q` 为 **`210 passed in 47.54s`**（扩展 `test_auth_sessions.py` 会话流用例，未新增用例数）；`compileall -q app` 通过；前端 `npm run build` 通过（`ChatView` 重新构建）；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未做真实浏览器点击复测。
 - 2026-12-24 外部 LLM 网关与 API 限流后复测：`pytest -q` 为 **`210 passed in 48.21s`**（新增 `test_llm_gateway.py` 7 项、`test_rate_limit.py` 3 项）；`compileall -q app` 通过；`data/logs/mcp_audit.jsonl` 测试副作用已恢复。未使用真实外部模型 API Key 做在线联调。
@@ -94,7 +97,8 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 前端 | 登录、聊天、订阅、账户、Skill 与工作流管理页已完成 | Vue 3 + Vite；聊天页默认保持原 SSE，可开启“智能体模式”调用 `/api/v1/agent/run` 并展示步骤时间线与待确认卡片；订阅页支持创建、编辑、启停、立即执行、删除与失败重投；`/account`“账户与额度”页展示余额/冻结/流水，ADMIN 账号额外显示模拟充值、账户列表、用户流水、对账与“模型计费配置”面板（当前生效模型、增删改输入/输出倍率与启停）；`/skills`“Skill 管理”页仅 ADMIN 可见；`/workflows`“工作流管理”页仅 ADMIN 可见（总览、全部工作流含停用、节点编排、版本历史回滚、全局执行记录过滤分页与运行状态弹窗）；生产构建通过 |
 | 论文准备 | 目录与文献工作稿已完成 | 48 条参考文献已逐条核验；`docs/thesis-outline.md` 已更新至 v1.8（2026-12-20，补充 P1 两个新 Skill 与 `cs_faq` 删除；知识库仅搜索入库、通用搜索无可用结果时降级到中国新闻网/钛媒体固定站点并入库）；`毕业论文.docx` 仍是 48KB、v1.1（2026-12-17）目录与参考文献工作稿，落后于 docs v1.8，正文与实验结果仍需继续完成 |
 | Skill Registry | 第一版已完成（2026-12-23 动态接入与数据库化角色权限） | `packages/<skill_id>/{SKILL.md,manifest.json,scripts/adapter.py}`（frontmatter 与 manifest 校验一致、入口必须位于本包 `scripts/`，正文作为 `instructions` 注入 Agent Prompt；内置 Skill 版本 `1.1.0`）、版本/回滚、按角色权限、启停、Schema、超时、审计；**动态接入**：ADMIN 可上传 ZIP 在线安装/升级/卸载，源码级热加载适配器即时生效，ZIP 校验路径穿越/加密/类型/体积/数量；`skill_role_policies` 支持动态覆盖 USER/SERVICE 权限并立即驱动调用、Agent 与 MCP。详见第 21、22、28 节 |
-| 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.1.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0` | 共 4 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
+| 商业 Skill | 已实现 `news_search 1.1.0`、`subscription_search 1.2.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0`、`product_cs 1.0.0` | 共 5 个业务 Skill；历史骨架 `cs_faq` 已删除（代码、manifest、测试与开发库记录）。`subscription_search` 负责订阅增量证据采集（搜索/抓取入库/回查后按已推送游标与时效过滤，最多 3 条）；`subscription_manage`/`notification_push` 为 `data_scope=self`、`confirm` 确认门、不接收 Webhook/密钥、REST 可调用但 MCP 不暴露；`subscription_manage 1.3.0` 明确固定时刻必须用 Cron，并由 Runtime 对“每天早上 9 点”等中文时刻做确定性纠偏；`subscription_manage 1.2.0` 的 `delete` 动作确认后彻底删除订阅及其运行/投递记录；`product_cs 1.0.0` 为通用商品客户服务（权限 `product:search`、`public`），动态识别型号/链接并按需公开检索，信息或证据不足时拒答，不写长期知识库（第 36 节）。核心 `competitor_search`、`channel_search` 尚未实现（设计见第 16.3 节） |
+| 商品客户服务 | `product_cs 1.0.0` 已实现（离线 + 在线单次验证） | 不绑定具体商品、不要求全量入库：从问题提取品牌/型号/商品链接/SKU；信息不足返回 `NEED_MORE_INFO`；按需公开搜索与京东等平台域名限定检索，抓取公开页面或搜索摘要兜底，只保留包含该型号/SKU 的证据；证据不足返回 `INSUFFICIENT_EVIDENCE`。Agent 对商品使用/故障问法规则路由到该 Skill，证据映射为参考资料，拒答采用确定性文案兜底。未调用京东官方接口、未绕过登录/验证码，不采集订单个人信息；评论/问答仅作补充（第 36 节） |
 | Agent 多步工具循环 | 已实现 P2（2026-12-20，2026-12-21/22 修复实测问题，2026-12-23 增加动态 Skill 点名路由，2026-12-24 增加动态 Skill 自动路由，离线验证） | `app/agent/intent.py` + `runtime.py`：规则路由（SUBSCRIPTION / UNSUPPORTED / SKILL / NEWS），最多 6 轮工具循环与 120 秒总超时；写操作首次强制 `confirm=false` 进入 `WAITING_CONFIRMATION`，用户确认后 `confirm=true` 重放；`agent_runs` 持久化步骤与待确认项；`/api/v1/agent/run`、`/api/v1/agent-runs*`；NEWS 委托 `business_news`，UNSUPPORTED 固定回答；用户明确点名动态安装 Skill 的 `skill_id` 或名称时进入通用工具循环（`SKILL` 意图，工具清单按授权动态加载）；**2026-12-24 起未点名且存在已授权动态 Skill 时，先由轻量 LLM 路由从候选中自动选择 0～3 个 Skill，命中进入 `SKILL` 循环、未命中/非法/失败回退 `business_news`，路由调用计入 Token 用量，结果写入 `state.route`**；原 `/chat/stream` 保持原行为（SSE `run_id=null`），前端新增默认关闭的智能体模式开关。2026-12-21 修复可选参数 `null` 校验失败、写操作失败后编造成功与 SKILL.md 裸 action 示例导致的格式异常；2026-12-22 在订阅 create/update 前把“每天早上 9 点”等中文固定时刻确定性纠偏为 Cron（第 26 节），详见第 20、23、24、26、28、30 节 |
 | 工作流引擎 | 第一版已完成并增加记忆节点与管理员管理接口 | 定义/版本、持久化、条件分支、重试、失败与人工等待状态、运行记录、`memory`；2026-12-25 新增 ADMIN 工作流列表/详情/启停/版本回滚/全局运行记录接口与 `/workflows` 页面，版本回滚重启同步保留；人工恢复和取消接口待做 |
 | 商业资讯工作流 | `1.1.0` 用户确认验收通过 | `business_news` 固定 `ingest=true`，搜索、入库、回查、证据分支、引用回答、相关性追问和成功消息落库；在线验收依据用户反馈，快照待归档 |
@@ -103,7 +107,7 @@ Webhook 与可选签名密钥使用 Fernet 加密，接口只返回掩码。进�
 | 订阅摘要工作流 | `1.1.0` 已实现（离线验证） | `subscription_search` → `has_new_evidence` → `subscription_digest_v1` / `no_change`；无新增证据时 `NO_CHANGE`，不调用模型、不推送；成功推进已推送文档游标。实际文件与库中为 `1.1.0`，比 12-19 交接文本所写 `1.0.0` 多出 `lookback_days` 时效过滤（库内 `workflow_runs` 同时有 1.0.0 与 1.1.0 历史记录） |
 | 商业订阅与定时调度 | 后端 MVP 已实现（离线验证；用户口头确认真实验收） | 订阅 CRUD、启停、彻底删除（级联清理运行/投递记录，执行中拒绝）、interval/cron、时区、手动执行、15 秒数据库轮询、运行与投递记录、增量游标、失败重投、`active_key` 并发占坑与 `subscriptions.request_key` 幂等迁移；当前单实例、仅 `NEWS` 主题。库内历史运行均为 `MANUAL`，尚无 `SCHEDULED` 真实记录；当前开发库订阅为 id=3“小米公司信息追踪”（`interval/1d`）与 id=4“新能源汽车行业动态订阅”（`cron/0 9 * * *`，用户手动修正），均属于 user_id=2。`subscription_manage`/`notification_push` 已封装为 Skill 并经 P2 Agent 智能体模式接入对话；前端支持停用与彻底删除 |
 | 第三方消息推送 | 飞书适配器已实现（离线验证；用户口头确认真实验收） | 飞书自定义机器人 Webhook、纯文本、签名校验、Fernet 加密与掩码、投递失败重试、`claim_delivery` CAS、测试消息固定模板 + 60 秒冷却；库内存在 1 条 2026-12-19 19:13 CST 手动投递 `SUCCEEDED` 记录（`attempt_count=3`、`response_summary=success`、目标掩码 `****oken`）；脱敏证据待归档；钉钉/企业微信未实现 |
-| 传统售后客服 | 移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容 |
+| 传统售后客服 | 订单/工单/人工转接仍移出本期核心范围 | 历史实验骨架 `cs_faq` 已于 2026-12-20 删除；FAQ、订单、工单和转人工不再作为本期必做内容。2026-12-26 新增的 `product_cs` 仅处理“具体商品怎么用/故障”的公开资料问答，不等同于订单售后与工单系统 |
 | 混合检索 | 尚未实现 | BM25、向量、RRF 对比是实验必做；重排可降级 |
 | 额度与 Redis | Token 账本、模型差异化计价与 API 级内存限流已实现；Redis 预扣/多实例限流尚未实现 | 已实现 `token_accounts`、`token_ledger`、`token_holds`、`model_configs` 四张表与 `services/token_ledger.py`、`services/model_configs.py`：条件 UPDATE 原子预扣、按实际 usage 与模型倍率结算（多退少补）、失败/取消整笔回滚、管理员模拟充值幂等、对账；新用户初始赠送 100000 Token，单次 LLM 调用预扣按当前模型倍率加权 `llm_num_ctx + llm_max_tokens` 向上取整，未配置模型回退 1:1；已接入聊天 SSE、工作流 LLM 节点、Agent 工具循环与自动路由；新增 `/account/balance` 等 6 个接口、ADMIN `/admin/models` 4 个配置接口与前端账户页。2026-12-24 新增 `app/core/rate_limit.py` 进程内滑动窗口限流，聊天/工作流/Agent/立即执行订阅共用 `llm` 桶（默认 60 次/60 秒），超限返回 429/42901 + `Retry-After`（第 31 节）。Redis Lua 预扣、多实例共享限流与 MySQL 迁移压测仍待做 |
 | 模型网关 | 已支持本地 Ollama 与外部 OpenAI 兼容模型切换及模型差异化计价（2026-12-24/25，离线验证） | `LLMGateway` 支持 `LLM_PROVIDER=auto/ollama/external`，`auto` 仅在配置 `EXTERNAL_LLM_BASE_URL` 与 `EXTERNAL_LLM_MODEL` 时启用外部模型；外部 `/chat/completions` 支持非流式与 SSE 流式、Bearer API Key、`stream_options.include_usage`、超时与错误映射，usage 缺失时按字符估算；流式/非流式 usage 走 Token 账本并按当前模型输入/输出倍率结算。`model_configs` 可按 `(provider, model_name)` 配置输入/输出倍率并启停；未配置/停用回退 1:1。当前模型提供方与模型名仍由 `LLM_PROVIDER`/外部配置/`OLLAMA_MODEL` 决定，配置表只控制计价与启停，不保存 API Key，也不自动切换运行时默认模型。未做真实外部 API 联调 |
@@ -1928,3 +1932,47 @@ run_agent(message, user, conversation_id=None, trace_id=None, confirm=False)
 - 管理员工作流页目前只提供查看、启停、版本回滚与运行记录，不提供工作流定义在线编辑/注册新版本表单（新版本仍通过 `POST /api/v1/workflows` 或修改 `definitions/*.json` 后重启同步）；`activate` 回滚仅靠 `current_version` 指针，不隔离磁盘定义文件，若后续修改同版本号的 JSON 内容会触发 `409/40906` 而不是热替换。
 - `last_run` 与运行列表摘要只展示 `answer_preview`/`error`，完整节点状态在弹窗中按需读取 `/workflow-runs/{run_id}`；运行记录按 `workflow_runs.id` 倒序分页，尚无全文搜索或按时间范围过滤。
 - 下一步建议：① 本机重启后端与前端 dev server 后，用 `admin / admin123` 打开 `/workflows`，确认能看到 `business_news 1.1.0`、`subscription_digest 1.2.0`（重启同步后）及既有运行记录，并手工验证停用/启用与执行记录弹窗；② 转入原队列：归档会话列表加载更多与关键词搜索、订阅检索真实验收、Redis Lua 预扣/多实例共享限流与 MySQL 迁移验证；③ 功能收尾后再做 P3 评测集；MCP 仍按用户要求后置。
+
+## 36. 商品客户服务 Skill（2026-12-26）
+
+### 36.1 背景与目标
+
+- 用户希望客户服务不绑定某个具体商品，也不要求把海量商品信息提前写入知识库：用户提问时给出商品信息，系统动态识别商品，按需去公开网络（例如京东商品页、说明书、使用问答/评论）检索资料并回答；商品信息不充分或找不到可靠证据时明确拒答。
+- 本轮实现通用 Skill `product_cs 1.0.0`，目标不是接入京东订单/私有评论接口，而是把“动态识别 → 按需检索 → 临时证据 → 有证据才回答/不足则拒答”做成可复用、可审计、可离线测试的 Skill，并接入智能体模式。
+
+### 36.2 Skill 实现
+
+- 新增包：`backend/app/skills/packages/product_cs/{SKILL.md,manifest.json,scripts/adapter.py}`，版本 `1.0.0`，`entry=app.skills.packages.product_cs.scripts.adapter:run`，`data_scope=public`，`permissions=["product:search"]`，`timeout_seconds=120`。
+- 输入：`query`（必填，完整问题，尽量保留品牌、型号或商品链接）、`limit`（1～5，默认 3）、`use_browser`（默认 `true`）。输出：`status` 固定 `OK`（Skill 执行成功）、`outcome`（`EVIDENCE_FOUND` / `NEED_MORE_INFO` / `INSUFFICIENT_EVIDENCE`）、`message`、`product`（`brand/category/model/sku/product_url/keywords`）、`results`（`title/source/source_url/content/relevance/evidence_kind/from_snippet`）与 `diagnostics`（查询词、候选数、抓取页数、浏览器页数、摘要兜底数、平台、缺失字段、错误）。
+- 商品信息抽取：URL 中解析京东 `item.jd.com/<sku>.html` / `item.m.jd.com/product/<sku>.html` 等 SKU；从问题中提取型号（如 `MB-FB40Simple101`、`V12`、`iPhone 15 Pro`、`小米14`）、品牌与品类；过滤 `USB3.0`、`5G`、`4K` 等规格词，避免误当型号。**没有型号也没有商品链接时直接返回 `NEED_MORE_INFO`，不发起网络搜索**，提示补充“品牌+型号”或商品链接，不使用其他型号代替。
+- 按需检索：复用 `search_web`（百度/360 公开搜索）查询“型号/品牌/品类 + 说明书 使用方法”和“使用问题 评价”；再通过 `search_ecommerce_platforms` 做京东/淘宝/拼多多平台域名限定检索（默认京东，URL 或问题明确提及其他平台时按平台选择）。不调用京东官方 API，不绕过登录、验证码、robots 或频控。
+- 证据收集：对候选 URL 用 `fetch_page` 抓取公开页面（最多 `limit` 且不超过 3 页），必要时最多 1 页 `fetch_rendered_page` 无头浏览器回退；抓取失败时只用不少于 30 字的搜索摘要兜底；`clean_text` 清洗并截取包含型号/词项的片段（约 520 字）；严格按型号或 SKU/链接锚点过滤，非同一型号的页面/摘要全部丢弃；按命中型号、品牌、品类、来源类型和正文长度打分排序；不写入 SQLite/Chroma 长期知识库，每次请求临时构建证据。
+- 拒答与兜底：无任何通过过滤的证据时返回 `INSUFFICIENT_EVIDENCE`，`message` 明确说明商品已识别但没有足够可靠公开资料、当前无法回答，不使用常识或相似型号猜测；`diagnostics.errors` 记录搜索/抓取异常摘要（最多 5 条）。
+- 权限：`DEFAULT_ROLE_PERMISSIONS` 中 `USER` 增加 `product:search`，`SERVICE` 仍仅 `news:search`，因此 REST USER 可调用、MCP `skill_list` 不暴露 `product_cs`（管理员也可通过角色策略动态授予 SERVICE 后生效）。
+
+### 36.3 Agent 接入与防幻觉
+
+- **意图路由**：`backend/app/agent/intent.py` 新增 `is_product_service_query()`，识别“商品使用/操作/安装/清洗/预约/定时/故障/报错/说明书/维修/售后”等求助词，并结合商品链接、平台名、“买的/型号/品牌”等购买信号、常见商品品类或型号 code 判断；命中后 `detect_intent` 返回 `SKILL`。优先顺序上保留订阅意图优先，但“电饭煲怎么预约定时”仅因含 `定时` 被匹配时不会误判为订阅任务；真正的“每天定时推送”仍走订阅。
+- **工具选择**：`backend/app/agent/runtime.py` 的 `_dynamic_skill_terms()` 纳入 `product_cs` 供显式点名；`_matching_skill_tools()` 对商品使用/故障问题只暴露 `product_cs`（用户明确点名其他 Skill 时仍按点名结果），避免模型在多个 Skill 中误选。
+- **引用与拒答**：商品 Skill 返回 `EVIDENCE_FOUND` 时，Runtime 通过 `_product_cs_citations()` 把 `results` 映射为 `state["citations"]`，前端展示参考资料；返回 `NEED_MORE_INFO`/`INSUFFICIENT_EVIDENCE` 时写入 `state["product_cs_guard"]`，最终回答直接采用 Skill 的确定性拒答文案，防止模型用常识补全。`status` 仍为 `OK`，不会触发 Agent 的工具失败拦截。
+- SKILL.md 正文随工具说明注入 Agent Prompt，明确要求：只依据 `results` 回答并标注标题/链接；说明书/商品页优先，评论仅作补充；资料未覆盖的部分说明无法确认；拒答时请用户补充商品信息。
+
+### 36.4 验证结果
+
+- 新增 `backend/tests/test_product_cs.py` 6 项：
+  1. `test_identity_extraction_and_need_more_info`：提取品牌/型号/链接/SKU；只有“破壁机”信息不足时返回 `NEED_MORE_INFO` 且不触发搜索；
+  2. `test_product_cs_collects_public_evidence_without_ingesting`：模拟公开搜索、平台检索与页面抓取，返回 `EVIDENCE_FOUND`、含预约内容、参考资料链接与抓取诊断，不写长期知识库；
+  3. `test_product_cs_url_only_fetches_product_page`：仅给京东商品链接时提取 SKU、按 SKU 搜索并直接抓取该链接，返回 `EVIDENCE_FOUND`；
+  4. `test_product_cs_refuses_when_no_evidence`：搜索和抓取均为空时返回 `INSUFFICIENT_EVIDENCE` 与“无法回答”文案；
+  5. `test_product_intent_routes_agent_to_product_cs`：商品意图识别、Agent 只调用 `product_cs`、`state.citations` 生成、最终回答保留；
+  6. `test_product_agent_guard_refuses_when_product_info_missing`：模型试图直接回答时被 `product_cs_guard` 确定性拒答覆盖。
+- 后端全量：`pytest -q` → **`231 passed in 55.08s`**（原 225 + 6）；`python -m compileall -q app` 通过；更新 `test_skill_registry.py` 校验内置 Skill 包集合与 `product_cs` 权限。
+- 在线直接调用 Skill（未重启后端、`use_browser=False`）：`MB-FB40Simple101` 返回 `INSUFFICIENT_EVIDENCE`（搜索候选为 `MB-FB40Simple111` 等其他型号，严格过滤后无证据，未拿相似型号代替）；`MB-FB40Simple111` 返回 `EVIDENCE_FOUND`（候选 9、抓取 2 页、摘要兜底 1 次，1 条什么值得买使用评价摘要）；本次百度触发安全验证、360 返回结果，未写长期知识库。
+- 未执行：真实 Ollama/外部模型的智能体端到端复测；浏览器渲染模式在线抓取；重启后端后在 `/skills` 页面与聊天页点击验证；前端无改动，未重新构建；未提交 Git。
+
+### 36.5 已知边界与下一步
+
+- 该 Skill 目前只做公开网页检索与证据整理，不调用京东开放平台接口，也不解析订单/用户身份；京东页面若受登录/反爬/动态渲染限制，抓取会失败并退回搜索摘要或拒答。搜索结果质量依赖百度/360 可用性（在线测试时百度触发安全验证，360 正常返回）。
+- 没有跨请求 TTL 缓存，每次提问都会重新检索；没有针对评论区/问答区的专用解析器，页面正文仍走通用正文抽取；评论/问答可能噪声大、缺少完整步骤，证据不足时会拒答，但证据存在不代表覆盖用户全部问题，Agent 仍需在回答中说明“资料未覆盖的部分无法确认”。
+- 型号抽取覆盖常见字母数字型号与 iPhone/小米等系列名；如果用户只给“我买的电饭煲怎么用”这类信息，会要求补充型号或链接；不支持截图/铭牌 OCR。
+- 下一步建议：① 重启后端，在智能体模式用“我买的美的 MB-FB40Simple111 电饭煲怎么预约定时？”或带京东商品链接的问题复测，确认 `/skills` 出现 `product_cs 1.0.0`、引用与拒答行为符合预期；② 如需提升稳定性，可增加按 `product_url/product_key` 的短 TTL 临时缓存与京东页面解析适配器（仍不绕过平台限制），并观察在线抓取耗时；③ 继续原队列：归档会话分页/关键词搜索、订阅检索真实验收、管理员工作流页真实浏览器复测、Redis/MySQL 收尾与 P3 评测集。

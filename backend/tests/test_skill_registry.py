@@ -61,11 +61,13 @@ def test_builtins_register_and_expose_schemas() -> None:
         "subscription_search",
         "subscription_manage",
         "notification_push",
+        "product_cs",
     }.issubset(by_id)
     assert "cs_faq" not in by_id
     assert by_id["news_search"]["input_schema"]["required"] == ["query"]
     assert by_id["subscription_manage"]["data_scope"] == "self"
     assert by_id["notification_push"]["permissions"] == ["notification:push"]
+    assert by_id["product_cs"]["permissions"] == ["product:search"]
     assert get_skill("news_search")["current_version"] == "1.1.0"
 
 
@@ -198,6 +200,7 @@ def test_builtin_skill_packages_use_skill_md_layout() -> None:
         "subscription_search",
         "subscription_manage",
         "notification_push",
+        "product_cs",
     }
     for name, package in by_name.items():
         assert package.skill_md_path.is_file()

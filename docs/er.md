@@ -285,7 +285,7 @@ erDiagram
 | `chunks` | 文档切片及向量定位 | `document_id + chunk_index` 唯一；`doc_version` 支持重建 |
 | `skills` | Skill 当前状态 | `skill_id` 唯一；`enabled` 控制启停 |
 | `skill_versions` | Skill 版本清单 | `skill_id + version` 唯一 |
-| `skill_role_policies` | 角色级 Skill 权限策略（2026-12-23 新增） | `role` 唯一，仅 USER / SERVICE；`permissions` 为该角色权限名 JSON 数组；表内无该角色记录时使用代码默认值（USER：`news:search/subscription:manage/notification:push`；SERVICE：`news:search`）；ADMIN 始终放行全部权限；由 `create_all` 自动建表 |
+| `skill_role_policies` | 角色级 Skill 权限策略（2026-12-23 新增，2026-12-26 增补商品客服权限） | `role` 唯一，仅 USER / SERVICE；`permissions` 为该角色权限名 JSON 数组；表内无该角色记录时使用代码默认值（USER：`news:search/product:search/subscription:manage/notification:push`；SERVICE：`news:search`）；ADMIN 始终放行全部权限；由 `create_all` 自动建表 |
 | `workflows` | 工作流当前状态 | `workflow_id` 唯一；`enabled` 控制启停 |
 | `workflow_versions` | 工作流版本定义 | `workflow_id + version` 唯一 |
 | `agent_runs` | 已新增（2026-12-20）：`id`、`user_id`（FK users，索引）、`conversation_id`（可空 FK conversations，索引）、`status`（RUNNING/SUCCEEDED/WAITING_CONFIRMATION/MAX_ROUNDS/FAILED）、`intent`（SUBSCRIPTION/UNSUPPORTED/SKILL/NEWS）、`state` JSON（steps/pending/answer/citations/usage/workflow_run_id 等）、`trace_id`、`started_at`、`finished_at`；由 `create_all` 自动建表，尚未写 Alembic 迁移 |

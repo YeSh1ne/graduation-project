@@ -31,7 +31,9 @@ _PACKAGE_CACHE: dict[str, SkillPackage] = {}
 # 默认角色权限；数据库 `skill_role_policies` 存在对应角色记录时以数据库策略为准。
 # ADMIN 在 _check_permissions 中直接放行全部权限。
 DEFAULT_ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
-    "USER": frozenset({"news:search", "subscription:manage", "notification:push"}),
+    "USER": frozenset(
+        {"news:search", "product:search", "subscription:manage", "notification:push"}
+    ),
     "SERVICE": frozenset({"news:search"}),
 }
 # 兼容旧调用方与文档命名；运行时实际授权请调用 get_role_permissions()。

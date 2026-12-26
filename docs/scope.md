@@ -330,3 +330,12 @@
 - 前端：新增 `frontend/src/api/workflows.js` 与 `frontend/src/views/WorkflowsView.vue`，路由 `/workflows`（name `workflows`）。页面仅 ADMIN 显示管理内容：概览统计、全部工作流列表（含停用、当前版本、节点/版本数、累计执行、最近执行、启停操作）、当前工作流详情与节点编排、版本历史（含“设为当前版本”回滚确认）、全局执行记录（状态过滤、分页、结果摘要与完整状态弹窗）；聊天/订阅/账户/Skill 页侧栏同步新增管理员“工作流管理”入口。
 - 边界：版本回滚只切换当前指针，不删除历史版本定义；同一版本定义不可修改；历史运行记录保留其原 `workflow_version`。未做真实浏览器点击复测；重启后真实运行入口按当前版本执行仍需后端重启后验证；未做工作流定义的在线可视化编辑/新版本发布表单。
 - 验证：新增 `backend/tests/test_admin_workflows.py` 4 项覆盖管理员权限拒绝、全部工作流与版本详情、停用/启用与版本回滚持久化、全局执行记录过滤/分页/详情与最近运行摘要；后端全量 `225 passed in 54.41s`，`compileall -q app` 与前端 `npm run build` 通过，测试副作用 `data/logs/mcp_audit.jsonl` 已恢复。
+
+### 2026-12-26　商品客户服务 Skill（`product_cs 1.0.0`）
+
+- 背景：用户希望客户服务不绑定某个具体商品、也不要求把海量商品信息提前入库；由用户提问提供商品信息，系统动态识别商品后按需到公开网络检索商品页、说明书与使用问答，信息或证据不足时明确拒答。
+- 实现：新增内置包 `backend/app/skills/packages/product_cs/{SKILL.md,manifest.json,scripts/adapter.py}`（`data_scope=public`、`product:search`、超时 120 秒、版本 1.0.0）。从问题中提取品牌/品类/型号/京东商品链接与 SKU；没有型号或链接时返回 `NEED_MORE_INFO` 不发起搜索；随后用百度/360 公开搜索查询说明书与使用评价，并用平台域名限定检索发现京东等候选商品页；抓取公开页面（最多 3 页，浏览器最多 1 页），失败时用不少于 30 字的搜索摘要兜底；只保留能匹配型号或 SKU/链接锚点的证据，证据不足返回 `INSUFFICIENT_EVIDENCE`；不写长期知识库、不调用京东官方接口、不绕过登录或验证码。
+- 权限：`USER` 默认增加 `product:search`，`SERVICE` 仍仅 `news:search`，ADMIN 全部放行；因此默认通过 REST USER 可调用，MCP `skill_list` 仍只暴露 `news_search`、`subscription_search`。当前业务 Skill 共 5 个（新增 `product_cs`，`cs_faq` 已删除），商业资讯/订阅等工作流未变化。
+- Agent：`intent.py` 新增商品使用/故障问法识别，`detect_intent` 返回 `SKILL`（“电饭煲怎么预约定时”不会因含“定时”误判订阅）；`runtime.py` 对商品问题只暴露 `product_cs`，将 `EVIDENCE_FOUND` 的公开证据映射为 `state.citations`，对 `NEED_MORE_INFO`/`INSUFFICIENT_EVIDENCE` 使用确定性拒答文案覆盖模型最终回答，避免用常识或相似型号补全。
+- 边界：不解析京东订单/用户身份；公开评论/问答只是证据之一，噪声大或资料不足时会拒答；暂无跨请求 TTL 缓存、评论区专用解析器和截图/铭牌 OCR；在线抓取受搜索引擎可用性与页面风控影响（本次在线试跑百度触发安全验证、360 返回结果，`use_browser=False`）。
+- 验证：新增 `backend/tests/test_product_cs.py` 6 项（信息不足拒答、公开证据收集且不入库、仅商品链接时按 SKU 检索并抓取、无证据拒答、Agent 路由与引用、缺失信息时确定性拒答兜底）；后端全量 `231 passed in 55.08s`，`compileall` 通过。在线直接调用：`MB-FB40Simple101` 因只匹配到其他型号返回 `INSUFFICIENT_EVIDENCE`，`MB-FB40Simple111` 返回 `EVIDENCE_FOUND`（1 条搜索摘要，未写库）。未做真实模型/浏览器点击复测与重启后端登记。

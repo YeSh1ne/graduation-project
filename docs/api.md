@@ -5,7 +5,7 @@
 > Base URL（开发环境）：`http://127.0.0.1:8000/api/v1`；系统健康检查使用根路径 `/health`。  
 > 架构参考：[architecture.md](architecture.md)　数据库参考：[er.md](er.md)
 
-> 实现状态（2026-12-22）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry（内置 `news_search 1.1.0`、`subscription_search 1.2.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0`，`cs_faq` 已删除）、独立非流式的 `business_news 1.1.0` 商业资讯工作流、`subscription_digest 1.2.0` 订阅摘要后端 MVP，以及 **P2 Agent Runtime（`/api/v1/agent/run`、`/api/v1/agent-runs*`、`agent_runs` 表、规则意图路由、最多 6 轮工具循环与写操作确认门）**。订阅部分包含三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录、失败重投、活动运行占坑（`active_key`）与投递 CAS（`claim_delivery`）；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行与重启恢复等脱敏证据仍需按 `docs/handoff.md` 归档；前端订阅页已实现（`/subscriptions`），聊天页新增默认关闭的“智能体模式”开关，关闭时保持原 SSE 行为。知识库只保留通用搜索按需入库资料（2026-12-20：清理种子后 35 篇文档 / 85 个切片，随后随真实对话与测试运行自然增长，当前校验为 49 篇 / 137 个切片，以实际查询为准），固定来源种子批次已移除。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；**百度、360 与平台检索都没有可用结果（搜索为空、全部引擎失败或抓取后没有可入库片段）时，非商品问题降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词匹配文章、入库后再限定新文档回查（来源“中国新闻网（站内检索）”/“钛媒体（站内检索）”，`tool_calls` 记录 `fixed_site_search`）；两个固定站点也无匹配结果或搜索被禁用时，`tool_calls` 保留失败状态并由 Prompt 告知模型回答“检索暂时失败”，不伪装成“没有相关资料”；商品/价格问题不走该降级；**原聊天接口 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流与 `/agent/run` 返回真实 `run_id`。已实现 SQLite/MySQL 事务版 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，含预扣、结算、回滚、管理员模拟充值、对账；聊天 SSE、工作流 LLM 节点、Agent 工具循环已接入；余额不足返回 HTTP 429 / code 42902；前端新增 `/account` 页面），Redis Lua 预扣与 API 级 42901 限流仍为后续目标。
+> 实现状态（2026-12-22）：已实现系统健康检查、JWT 注册/登录/me、会话与消息接口、需要 JWT 的 `/chat/stream` 最小链路、同进程挂载的 MCP Streamable HTTP 服务、Skill Registry（内置 `news_search 1.1.0`、`subscription_search 1.2.0`、`subscription_manage 1.3.0`、`notification_push 1.1.0`、`product_cs 1.0.0`，`cs_faq` 已删除）、独立非流式的 `business_news 1.1.0` 商业资讯工作流、`subscription_digest 1.2.0` 订阅摘要后端 MVP，以及 **P2 Agent Runtime（`/api/v1/agent/run`、`/api/v1/agent-runs*`、`agent_runs` 表、规则意图路由、最多 6 轮工具循环与写操作确认门）**。订阅部分包含三张持久化表、订阅 CRUD、间隔/cron 调度、手动执行、增量去重、飞书机器人 Webhook、运行与投递记录、失败重投、活动运行占坑（`active_key`）与投递 CAS（`claim_delivery`）；用户已口头确认真实飞书/调度验收，但 `SCHEDULED` 运行与重启恢复等脱敏证据仍需按 `docs/handoff.md` 归档；前端订阅页已实现（`/subscriptions`），聊天页新增默认关闭的“智能体模式”开关，关闭时保持原 SSE 行为。知识库只保留通用搜索按需入库资料（2026-12-20：清理种子后 35 篇文档 / 85 个切片，随后随真实对话与测试运行自然增长，当前校验为 49 篇 / 137 个切片，以实际查询为准），固定来源种子批次已移除。检索只使用百度、360 搜索引擎爬虫（百度优先、360 兜底），不调用搜索 API 或元搜索服务；**百度、360 与平台检索都没有可用结果（搜索为空、全部引擎失败或抓取后没有可入库片段）时，非商品问题降级到固定来源站点中国新闻网、钛媒体的公开列表 / RSS / 栏目页，按查询关键词匹配文章、入库后再限定新文档回查（来源“中国新闻网（站内检索）”/“钛媒体（站内检索）”，`tool_calls` 记录 `fixed_site_search`）；两个固定站点也无匹配结果或搜索被禁用时，`tool_calls` 保留失败状态并由 Prompt 告知模型回答“检索暂时失败”，不伪装成“没有相关资料”；商品/价格问题不走该降级；**原聊天接口 `/chat/stream` 尚未自动路由到 Registry/Workflow，其 `run_id` 仍为 `null`；独立工作流与 `/agent/run` 返回真实 `run_id`。已实现 SQLite/MySQL 事务版 Token 账本与额度控制（`token_accounts` / `token_ledger` / `token_holds`，含预扣、结算、回滚、管理员模拟充值、对账；聊天 SSE、工作流 LLM 节点、Agent 工具循环已接入；余额不足返回 HTTP 429 / code 42902；前端新增 `/account` 页面），Redis Lua 预扣与 API 级 42901 限流仍为后续目标。
 
 ## 1. 通用约定
 
@@ -228,7 +228,7 @@ data: {"code": 50201, "message": "模型服务暂时不可用", "trace_id": "8f1
 | `POST` | `/skills/{skill_id}/invoke` | USER | 按当前版本调用，参数为 `{"arguments": {}}` |
 | `GET` | `/skills/{skill_id}/calls` | ADMIN | 查询版本、状态、耗时、trace_id 与结果审计 |
 
-当前已注册内置 Skill：`news_search 1.1.0`（`news:search`，`data_scope=public`）、`subscription_search 1.2.0`（`news:search`，`public`）、`subscription_manage 1.3.0`（`subscription:manage`，`self`）、`notification_push 1.1.0`（`notification:push`，`self`）。历史实验骨架 `cs_faq` 已删除。角色权限：USER 可调用前三个权限（`news:search`、`subscription:manage`、`notification:push`）；SERVICE（MCP）仅 `news:search`；ADMIN 放行全部；`data_scope=self` 且无登录用户身份返回 `403/40302`，缺少权限返回 `403/40303`。
+当前已注册内置 Skill：`news_search 1.1.0`（`news:search`，`data_scope=public`）、`subscription_search 1.2.0`（`news:search`，`public`）、`subscription_manage 1.3.0`（`subscription:manage`，`self`）、`notification_push 1.1.0`（`notification:push`，`self`）、`product_cs 1.0.0`（`product:search`，`public`）。历史实验骨架 `cs_faq` 已删除。角色权限：USER 可调用 `news:search`、`product:search`、`subscription:manage`、`notification:push`；SERVICE（MCP）仅 `news:search`；ADMIN 放行全部；`data_scope=self` 且无登录用户身份返回 `403/40302`，缺少权限返回 `403/40303`。
 
 `subscription_manage 1.0.0` 调用示例（写动作 `confirm=false` 仅返回预览，`confirm=true` 才落库）：
 
@@ -267,6 +267,20 @@ data: {"code": 50201, "message": "模型服务暂时不可用", "trace_id": "8f1
 返回 `status` 取 `OK/NEED_CONFIRMATION/ALREADY_DELIVERED/IN_PROGRESS/ATTEMPT_LIMIT/RATE_LIMITED/NOT_FOUND/INVALID`，并带 `message/delivery/preview`。`send_test` 只发固定模板（【订阅测试】+订阅名+发送时间+连通性测试说明），同 `request_key` 幂等不重发，同订阅 60 秒冷却返回 `RATE_LIMITED`；`retry_delivery` 仅对 `FAILED` 且所属运行 `DELIVERY_FAILED` 的投递生效，`SUCCEEDED` 返回 `ALREADY_DELIVERED`，`SENDING` 返回 `IN_PROGRESS`，`attempt_count >= 10` 返回 `ATTEMPT_LIMIT`，发送复用 `claim_delivery` CAS；`get_delivery` 只读返回本人投递记录。入参不含 `webhook/secret/text/channel/recipient`。
 
 REST 调用 `POST /api/v1/skills/subscription_manage/invoke` / `POST /api/v1/skills/notification_push/invoke` 需 USER JWT，普通用户只能操作本人数据；MCP `skill_list` 不列出这两个 `data_scope=self` 的 Skill，`skill_invoke` 调用它们返回 `40302`。
+
+`product_cs 1.0.0` 调用示例（按需公开检索，不写长期知识库）：
+
+```json
+{
+  "arguments": {
+    "query": "我买的美的 MB-FB40Simple111 电饭煲怎么预约定时？",
+    "limit": 3,
+    "use_browser": true
+  }
+}
+```
+
+返回 `status` 固定为 `OK`（Skill 执行成功），业务结果看 `outcome`：`EVIDENCE_FOUND`（`results` 为公开证据列表，包含 `title/source/source_url/content/relevance/evidence_kind/from_snippet`）、`NEED_MORE_INFO`（没有型号或商品链接，需补充品牌+型号或链接）、`INSUFFICIENT_EVIDENCE`（已识别商品但公开资料不足，当前无法回答）。`product` 返回 `brand/category/model/sku/product_url/keywords`，`diagnostics` 返回查询词、候选数、抓取页数、摘要兜底数、平台与错误。该 Skill 默认 USER 可调用、MCP 不暴露（SERVICE 未被授予 `product:search`），管理员可通过角色权限接口动态授权。
 
 注册请求示例：
 
@@ -486,6 +500,7 @@ Content-Type: application/json
 
 - `NEWS`：委托 `business_news`，`state.delegated_workflow_run_id` 指向其 `run_id`，会话消息由工作流自身写入；`UNSUPPORTED`：固定回答“竞品/渠道对比分析暂未开放”，不调用模型/工具。
 - `SUBSCRIPTION`：进入最多 6 轮工具循环，整体 120 秒超时；工具清单来自当前用户可用且启用的 Skill（`subscription_manage`、`notification_push`、`news_search`、`subscription_search`；`news_search` 强制 `ingest=false` 只读）；相同 `(tool, 规范化参数)` 第二次返回 `DUPLICATE_CALL` 不执行；参数含 `webhook/secret/token/password` 等键返回 `SENSITIVE_ARGUMENT_REJECTED`；工具异常/超时转成观察结果继续由模型决策。
+- `SKILL` 的商品客服分支：问题包含“怎么用/安装/清洗/预约/故障/说明书”等求助词，并带型号、商品链接、平台/购买词或常见商品品类时，进入 `SKILL` 且只向模型暴露 `product_cs`；`EVIDENCE_FOUND` 时 `state.citations` 写入公开证据，`NEED_MORE_INFO`/`INSUFFICIENT_EVIDENCE` 时最终回答采用 Skill 的确定性拒答文案（`state.product_cs_guard` 不落库），避免模型用常识补全。
 - **写操作确认门**：`subscription_manage` 的 `create/update/set_enabled/disable` 与 `notification_push` 的 `send_test/retry_delivery` 首次调用一律被 Runtime 强制 `confirm=false`（模型自填 `true` 无效），返回 `NEED_CONFIRMATION` + 掩码预览后运行状态为 `WAITING_CONFIRMATION`，`state.pending` 保存待确认的 `tool`、`arguments`（不含 `confirm`）与 `preview`。用户下一条消息明确同意（如“确认”，或请求体 `confirm=true`）时以 `confirm=true` 重放同一 `tool + arguments`；回复“取消/算了/不要…”只生成取消回答、不执行写操作并清空 pending；提出新要求会清空旧 pending 重新路由。
 - 会话落库：`SUCCEEDED / WAITING_CONFIRMATION / MAX_ROUNDS` 写入本轮 user/assistant 消息，助手消息 `tool_calls` 记录 `tool=agent`、`agent_run_id`、`intent`、`status`、步骤摘要、`workflow_run_id`、`subscription_id`、`delivery_id` 与待确认 `pending`（仅掩码）；`FAILED` 不写半截消息。
 - 他人读取或记录不存在返回 `404 / 40409`；ADMIN 可按 ID 读取任意用户的运行记录。
@@ -589,8 +604,8 @@ Content-Type: application/json
 - ZIP 必须包含 `SKILL.md`、`manifest.json` 与入口脚本（通常 `scripts/adapter.py`）；`SKILL.md` 的 `name`、`manifest.skill_id` 与包名必须一致，`entry` 必须位于 `app.skills.packages.<skill_id>.scripts.*`。
 - 压缩包限制：默认 2MB、解压总量 10MB、最多 100 个文件；拒绝加密文件、绝对路径、`..`、非白名单后缀（`.py/.md/.json/.txt/.yaml/.yml/.csv/.toml`）。
 - 同一 `skill_id` 同版本重复上传返回 `409 / 40904`；`builtin` 内置包禁止上传覆盖与卸载；升级保留原有启停状态。
-- 角色默认权限仍为 USER=`news:search/subscription:manage/notification:push`、SERVICE=`news:search`；管理员保存新策略后立即影响 Skill 调用、MCP `skill_list` 与 Agent 可用工具清单；ADMIN 始终全部放行。
-- Agent 的 `SKILL` 意图：用户消息明确点名动态上传 Skill 的 `skill_id` 或名称时直接进入通用工具循环并只暴露被点名且有权限的工具；2026-12-24 起，未命中规则且当前用户存在已授权动态 Skill 时，先由一次轻量 LLM 路由从候选中自动选择 0～3 个 Skill（只返回 `{"skill_ids":[...]}` / `{"skill_ids":[]}`），命中进入 `SKILL` 循环，未命中/非法 ID/非 JSON/模型失败回退 `business_news`；路由调用计入 `state.usage` 并写入 `state.route`。内置 `news_search`/`subscription_search` 不纳入自动选择。
+- 角色默认权限仍为 USER=`news:search/product:search/subscription:manage/notification:push`、SERVICE=`news:search`；管理员保存新策略后立即影响 Skill 调用、MCP `skill_list` 与 Agent 可用工具清单；ADMIN 始终全部放行。
+- Agent 的 `SKILL` 意图：用户消息明确点名动态上传 Skill（或 `product_cs`）的 `skill_id` 或名称时直接进入通用工具循环并只暴露被点名且有权限的工具；商品使用/故障问法由规则直接选择 `product_cs`；2026-12-24 起，未命中规则且当前用户存在已授权动态 Skill 时，先由一次轻量 LLM 路由从候选中自动选择 0～3 个 Skill（只返回 `{"skill_ids":[...]}` / `{"skill_ids":[]}`），命中进入 `SKILL` 循环，未命中/非法 ID/非 JSON/模型失败回退 `business_news`；路由调用计入 `state.usage` 并写入 `state.route`。内置 `news_search`/`subscription_search` 不纳入自动选择。
 
 ### 2.11 管理端日志（建议）
 
